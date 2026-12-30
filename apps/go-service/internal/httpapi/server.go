@@ -36,7 +36,9 @@ func New(s *store.Store, jwtSecret []byte, logger *slog.Logger) http.Handler {
 	private.HandleFunc("GET /teams/{teamID}", a.getTeam)
 	private.HandleFunc("GET /teams/{teamID}/tickets", a.listTickets)
 	private.HandleFunc("POST /teams/{teamID}/tickets", a.createTicket)
+	private.HandleFunc("PATCH /teams/{teamID}/tickets/{ticketID}", a.updateTicket)
 	private.HandleFunc("POST /teams/{teamID}/tickets/{ticketID}/claim", a.claimTicket)
+	private.HandleFunc("POST /teams/{teamID}/tickets/{ticketID}/close", a.closeTicket)
 
 	// /healthz 不需要登录，给负载均衡检查用；其他路径都要先过 requireUser。
 	root := http.NewServeMux()
@@ -120,8 +122,7 @@ func (a *api) createTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Title = strings.TrimSpace(in.Title)
-	if !lengthBetween(in.Title, 1, 200) || !lengthBetween(in.Description, 0, 5000) {
-		writeError(w, http.StatusBadRequest, "标题需要 1～200 个字，描述最多 5000 个字")
+	if !validTicket(w, in.Title, in.Description) {
 		return
 	}
 	ticket, err := a.store.CreateTicket(r.Context(), userID(r), teamID, in.Title, in.Description)
@@ -141,6 +142,60 @@ func (a *api) claimTicket(w http.ResponseWriter, r *http.Request) {
 	}
 	ticket, err := a.store.ClaimTicket(r.Context(), userID(r), teamID, ticketID)
 	a.respond(w, r, http.StatusOK, ticket, err)
+}
+
+// updateTicket 修改标题和描述，必须带上打开编辑时看到的版本号。
+func (a *api) updateTicket(w http.ResponseWriter, r *http.Request) {
+	teamID, ok := pathID(w, r, "teamID")
+	if !ok {
+		return
+	}
+	ticketID, ok := pathID(w, r, "ticketID")
+	if !ok {
+		return
+	}
+	var in struct {
+		Title       string `json:"title"`
+		Description string `json:"description"`
+		Version     int    `json:"version"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	in.Title = strings.TrimSpace(in.Title)
+	if !validTicket(w, in.Title, in.Description) {
+		return
+	}
+	// 【语法】没传 version 时，int 的零值是 0，而版本号从 1 开始，所以小于 1 就是没传或传错。
+	if in.Version < 1 {
+		writeError(w, http.StatusBadRequest, "缺少版本号")
+		return
+	}
+	ticket, err := a.store.UpdateTicket(r.Context(), userID(r), teamID, ticketID, in.Title, in.Description, in.Version)
+	a.respond(w, r, http.StatusOK, ticket, err)
+}
+
+// closeTicket 关闭工单。
+func (a *api) closeTicket(w http.ResponseWriter, r *http.Request) {
+	teamID, ok := pathID(w, r, "teamID")
+	if !ok {
+		return
+	}
+	ticketID, ok := pathID(w, r, "ticketID")
+	if !ok {
+		return
+	}
+	ticket, err := a.store.CloseTicket(r.Context(), userID(r), teamID, ticketID)
+	a.respond(w, r, http.StatusOK, ticket, err)
+}
+
+// validTicket 检查标题和描述的长度，新建和修改共用。
+func validTicket(w http.ResponseWriter, title, description string) bool {
+	if !lengthBetween(title, 1, 200) || !lengthBetween(description, 0, 5000) {
+		writeError(w, http.StatusBadRequest, "标题需要 1～200 个字，描述最多 5000 个字")
+		return false
+	}
+	return true
 }
 
 // pathID 从网址里取指定名字的 ID，并检查是不是合法的 UUID。
@@ -186,6 +241,10 @@ func (a *api) respond(w http.ResponseWriter, r *http.Request, status int, data a
 	case errors.Is(err, store.ErrClaimed):
 		// 409 表示请求没问题，但和数据的当前状态冲突
 		writeError(w, http.StatusConflict, "手慢了，工单已被接走或已关闭")
+	case errors.Is(err, store.ErrVersionConflict):
+		writeError(w, http.StatusConflict, "内容已被别人修改，请取消编辑，查看最新内容后再改")
+	case errors.Is(err, store.ErrTicketClosed):
+		writeError(w, http.StatusConflict, "工单已关闭，不能修改")
 	default:
 		// 详细错误只写日志，不返回给调用方
 		a.logger.ErrorContext(r.Context(), "请求失败", "method", r.Method, "path", r.URL.Path, "error", err)

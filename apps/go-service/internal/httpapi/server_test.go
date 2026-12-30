@@ -237,6 +237,61 @@ func TestClaimTicket(t *testing.T) {
 	}
 }
 
+// TestUpdateTicket 检查两个人先后保存时，后保存的不会覆盖先保存的；关闭后不能再改。
+func TestUpdateTicket(t *testing.T) {
+	h, pool := newTestServer(t)
+	soon := time.Now().Add(time.Minute)
+	wang, li := token(t, "wang", soon, testSecret), token(t, "li", soon, testSecret)
+
+	var team store.Team
+	if err := json.Unmarshal(call(h, wang, "POST", "/teams", `{"name":"A 团队"}`).Body.Bytes(), &team); err != nil {
+		t.Fatal(err)
+	}
+	var ticket store.Ticket
+	w := call(h, wang, "POST", "/teams/"+team.ID+"/tickets", `{"title":"打印机坏了","description":""}`)
+	if err := json.Unmarshal(w.Body.Bytes(), &ticket); err != nil {
+		t.Fatal(err)
+	}
+	if ticket.Version != 1 {
+		t.Fatalf("新工单的版本应该是 1，得到 %d", ticket.Version)
+	}
+	path := "/teams/" + team.ID + "/tickets/" + ticket.ID
+	list := "/teams/" + team.ID + "/tickets"
+
+	if w := call(h, li, "PATCH", path, `{"title":"x","description":"","version":1}`); w.Code != 404 {
+		t.Errorf("外人修改得到 %d，期望 404", w.Code)
+	}
+	if w := call(h, li, "POST", path+"/close", ""); w.Code != 404 {
+		t.Errorf("外人关闭得到 %d，期望 404", w.Code)
+	}
+	if _, err := pool.Exec(context.Background(), `INSERT INTO team_member (user_id, team_id, role) VALUES ('li', $1, 'member')`, team.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// 下面的步骤有先后关系，按顺序执行。
+	steps := []struct {
+		name, tok, method, path, body string
+		want                          int
+		contains                      string
+	}{
+		{"没带版本号", wang, "PATCH", path, `{"title":"x","description":""}`, 400, ""},
+		{"小王先保存", wang, "PATCH", path, `{"title":"3 楼打印机坏了","description":"","version":1}`, 200, `"version":2`},
+		{"小李拿旧版本保存", li, "PATCH", path, `{"title":"打印机没墨了","description":"","version":1}`, 409, "已被别人修改"},
+		{"小王的修改还在", li, "GET", list, "", 200, "3 楼打印机坏了"},
+		{"小李看到新版本后保存", li, "PATCH", path, `{"title":"3 楼打印机没墨了","description":"","version":2}`, 200, `"version":3`},
+		{"关闭", wang, "POST", path + "/close", "", 200, "closed"},
+		{"重复关闭也成功", wang, "POST", path + "/close", "", 200, "closed"},
+		{"关闭后不能改", wang, "PATCH", path, `{"title":"x","description":"","version":3}`, 409, "已关闭"},
+		{"关闭后不能抢", li, "POST", path + "/claim", "", 409, ""},
+	}
+	for _, s := range steps {
+		w := call(h, s.tok, s.method, s.path, s.body)
+		if w.Code != s.want || !strings.Contains(w.Body.String(), s.contains) {
+			t.Fatalf("%s：得到 %d %s，期望 %d 且包含 %q", s.name, w.Code, w.Body, s.want, s.contains)
+		}
+	}
+}
+
 // TestInternalToken 检查没有令牌、令牌过期、密钥不对时都返回 401。
 func TestInternalToken(t *testing.T) {
 	h := New(nil, testSecret, slog.New(slog.NewTextHandler(io.Discard, nil)))

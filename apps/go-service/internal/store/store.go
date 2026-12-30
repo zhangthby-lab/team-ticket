@@ -31,6 +31,12 @@ var ErrNotFound = errors.New("不存在或无权访问")
 // ErrClaimed 表示工单已经被接走，或已经关闭，不能再抢。
 var ErrClaimed = errors.New("工单已被接走或已关闭")
 
+// ErrVersionConflict 表示用户打开编辑后，内容已经被别人改过。
+var ErrVersionConflict = errors.New("工单内容已被别人修改")
+
+// ErrTicketClosed 表示工单已关闭，不能再修改。
+var ErrTicketClosed = errors.New("工单已关闭")
+
 // 【语法】type 名字 struct 定义一种数据结构，类似 TS 的 interface。每行是“字段名 类型”，类型写在后面。
 // 反引号里的叫标签（tag）：json 决定转成 JSON 时的字段名，db 决定对应数据库的哪一列。
 type Team struct {
@@ -45,6 +51,7 @@ type Ticket struct {
 	Title       string `json:"title" db:"title"`
 	Description string `json:"description" db:"description"`
 	Status      string `json:"status" db:"status"`
+	Version     int    `json:"version" db:"version"`
 	// 【语法】*string 是字符串指针，可以是 nil，类似 string | null。普通 string 不能为空值，默认是 ""。
 	AssigneeID   *string   `json:"assigneeId" db:"assignee_id"`
 	AssigneeName *string   `json:"assigneeName" db:"assignee_name"`
@@ -141,7 +148,7 @@ func (s *Store) ListTickets(ctx context.Context, userID, teamID string) ([]Ticke
 		return nil, err
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT k.id, k.title, k.description, k.status, k.assignee_id,
+		SELECT k.id, k.title, k.description, k.status, k.version, k.assignee_id,
 		       u.name AS assignee_name, k.created_at
 		FROM ticket k
 		LEFT JOIN "user" u ON u.id = k.assignee_id
@@ -162,9 +169,9 @@ func (s *Store) CreateTicket(ctx context.Context, userID, teamID, title, descrip
 		SELECT m.team_id, $3, $4, m.user_id
 		FROM team_member m
 		WHERE m.user_id = $1 AND m.team_id = $2
-		RETURNING id, status, created_at`,
+		RETURNING id, status, version, created_at`,
 		userID, teamID, title, description,
-	).Scan(&ticket.ID, &ticket.Status, &ticket.CreatedAt)
+	).Scan(&ticket.ID, &ticket.Status, &ticket.Version, &ticket.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Ticket{}, ErrNotFound
 	}
@@ -188,7 +195,7 @@ func (s *Store) ClaimTicket(ctx context.Context, userID, teamID, ticketID string
 		  AND assignee_id IS NULL
 		  AND status = 'open'
 		  AND EXISTS (SELECT 1 FROM team_member WHERE user_id = $1 AND team_id = $3)
-		RETURNING id, title, description, status, assignee_id,
+		RETURNING id, title, description, status, version, assignee_id,
 		          (SELECT name FROM "user" WHERE id = $1) AS assignee_name, created_at`,
 		userID, ticketID, teamID)
 	if err != nil {
@@ -216,10 +223,65 @@ func (s *Store) ClaimTicket(ctx context.Context, userID, teamID, ticketID string
 	return Ticket{}, ErrClaimed
 }
 
+// UpdateTicket 修改标题和描述。version 是用户打开编辑时看到的版本号（乐观锁）。
+//
+// 只有版本没变时才能保存，并且把版本加 1。如果别人先保存过，版本已经变了，
+// 就改到 0 行，这样不会悄悄覆盖别人的修改。
+func (s *Store) UpdateTicket(ctx context.Context, userID, teamID, ticketID, title, description string, version int) (Ticket, error) {
+	rows, err := s.pool.Query(ctx, `
+		UPDATE ticket
+		SET title = $4, description = $5, version = version + 1, updated_at = now()
+		WHERE id = $2
+		  AND team_id = $3
+		  AND version = $6
+		  AND status <> 'closed'
+		  AND EXISTS (SELECT 1 FROM team_member WHERE user_id = $1 AND team_id = $3)
+		RETURNING id, title, description, status, version, assignee_id,
+		          (SELECT name FROM "user" WHERE id = ticket.assignee_id) AS assignee_name, created_at`,
+		userID, ticketID, teamID, title, description, version)
+	if err != nil {
+		return Ticket{}, fmt.Errorf("修改工单: %w", err)
+	}
+	ticket, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Ticket])
+	if err == nil {
+		return ticket, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return Ticket{}, fmt.Errorf("修改工单: %w", err)
+	}
+
+	// 改到 0 行，再查一次原因，好给用户准确的提示。
+	ticket, err = s.getTicket(ctx, userID, teamID, ticketID)
+	if err != nil {
+		return Ticket{}, err
+	}
+	if ticket.Status == "closed" {
+		return Ticket{}, ErrTicketClosed
+	}
+	return Ticket{}, ErrVersionConflict
+}
+
+// CloseTicket 关闭工单。已经关闭的再关一次也算成功（幂等），所以不需要检查版本号。
+func (s *Store) CloseTicket(ctx context.Context, userID, teamID, ticketID string) (Ticket, error) {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE ticket
+		SET status = 'closed', updated_at = now()
+		WHERE id = $2
+		  AND team_id = $3
+		  AND status <> 'closed'
+		  AND EXISTS (SELECT 1 FROM team_member WHERE user_id = $1 AND team_id = $3)`,
+		userID, ticketID, teamID)
+	if err != nil {
+		return Ticket{}, fmt.Errorf("关闭工单: %w", err)
+	}
+	// 不是成员或工单不存在时，上面改到 0 行，这里会返回 ErrNotFound。
+	return s.getTicket(ctx, userID, teamID, ticketID)
+}
+
 // getTicket 返回一张工单；工单不存在或用户不是团队成员时返回 ErrNotFound。
 func (s *Store) getTicket(ctx context.Context, userID, teamID, ticketID string) (Ticket, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT k.id, k.title, k.description, k.status, k.assignee_id,
+		SELECT k.id, k.title, k.description, k.status, k.version, k.assignee_id,
 		       u.name AS assignee_name, k.created_at
 		FROM ticket k
 		JOIN team_member m ON m.team_id = k.team_id AND m.user_id = $1

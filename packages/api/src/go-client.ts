@@ -14,6 +14,7 @@ export const ticketSchema = z.object({
 	title: z.string(),
 	description: z.string(),
 	status: z.enum(["open", "in_progress", "closed"]),
+	version: z.number().int(),
 	assigneeId: z.string().nullable(),
 	assigneeName: z.string().nullable(),
 	createdAt: z.string(),
@@ -52,7 +53,7 @@ export function createGoClient(config: GoConfig) {
 	async function request<T extends z.ZodType>(
 		userId: string,
 		schema: T,
-		method: "GET" | "POST",
+		method: "GET" | "POST" | "PATCH",
 		path: string,
 		body?: unknown,
 	): Promise<z.output<T>> {
@@ -104,6 +105,26 @@ export function createGoClient(config: GoConfig) {
 			input: { title: string; description: string },
 		) =>
 			request(userId, ticketSchema, "POST", `/teams/${teamId}/tickets`, input),
+		updateTicket: (
+			userId: string,
+			teamId: string,
+			ticketId: string,
+			input: { title: string; description: string; version: number },
+		) =>
+			request(
+				userId,
+				ticketSchema,
+				"PATCH",
+				`/teams/${teamId}/tickets/${ticketId}`,
+				input,
+			),
+		closeTicket: (userId: string, teamId: string, ticketId: string) =>
+			request(
+				userId,
+				ticketSchema,
+				"POST",
+				`/teams/${teamId}/tickets/${ticketId}/close`,
+			),
 		claimTicket: (userId: string, teamId: string, ticketId: string) =>
 			request(
 				userId,
