@@ -13,6 +13,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"team-ticket/go-service/internal/cache"
+	"team-ticket/go-service/internal/github"
 	"team-ticket/go-service/internal/store"
 )
 
@@ -20,13 +22,15 @@ import (
 // 【语法】*store.Store 是 store 包里的 Store 的指针；[]byte 是一串字节。
 type api struct {
 	store     *store.Store
+	github    *github.Client
+	cache     *cache.Cache
 	jwtSecret []byte
 	logger    *slog.Logger
 }
 
 // New 注册所有路由，返回处理请求的对象。
-func New(s *store.Store, jwtSecret []byte, logger *slog.Logger) http.Handler {
-	a := &api{store: s, jwtSecret: jwtSecret, logger: logger}
+func New(s *store.Store, gh *github.Client, c *cache.Cache, jwtSecret []byte, logger *slog.Logger) http.Handler {
+	a := &api{store: s, github: gh, cache: c, jwtSecret: jwtSecret, logger: logger}
 
 	// ServeMux 是 Go 自带的路由器。"GET /teams" 是“方法 路径”，{teamID} 是路径参数，类似 /teams/:teamID。
 	// 【语法】a.listTeams 后面没有括号，表示把函数本身传进去，不是现在调用。
@@ -38,6 +42,10 @@ func New(s *store.Store, jwtSecret []byte, logger *slog.Logger) http.Handler {
 	private.HandleFunc("POST /teams/{teamID}/members", a.addMember)
 	private.HandleFunc("PATCH /teams/{teamID}/members/{userID}", a.updateMemberRole)
 	private.HandleFunc("DELETE /teams/{teamID}/members/{userID}", a.removeMember)
+	private.HandleFunc("GET /teams/{teamID}/github-users", a.searchGithubUsers)
+	private.HandleFunc("GET /teams/{teamID}/contacts", a.listContacts)
+	private.HandleFunc("POST /teams/{teamID}/contacts", a.addContact)
+	private.HandleFunc("DELETE /teams/{teamID}/contacts/{contactID}", a.removeContact)
 	private.HandleFunc("GET /teams/{teamID}/tickets", a.listTickets)
 	private.HandleFunc("POST /teams/{teamID}/tickets", a.createTicket)
 	private.HandleFunc("PATCH /teams/{teamID}/tickets/{ticketID}", a.updateTicket)
@@ -260,6 +268,19 @@ func (a *api) respond(w http.ResponseWriter, r *http.Request, status int, data a
 		writeError(w, http.StatusConflict, "这个人已经在团队里了")
 	case errors.Is(err, store.ErrLastAdmin):
 		writeError(w, http.StatusConflict, "团队至少要有一个管理员")
+	case errors.Is(err, store.ErrAlreadyContact):
+		writeError(w, http.StatusConflict, "已经添加过这个联系人")
+	case errors.Is(err, store.ErrContactNotFound):
+		writeError(w, http.StatusNotFound, "联系人不存在，可能已被删除")
+	case errors.Is(err, github.ErrNotFound):
+		writeError(w, http.StatusNotFound, "GitHub 上没有这个用户")
+	case errors.Is(err, github.ErrLimited):
+		// 503 表示是我们依赖的服务暂时不可用，不是用户的请求有问题
+		a.logger.WarnContext(r.Context(), "GitHub 限流", "path", r.URL.Path)
+		writeError(w, http.StatusServiceUnavailable, "GitHub 查询太频繁，请过一分钟再试")
+	case errors.Is(err, github.ErrUnavailable):
+		a.logger.WarnContext(r.Context(), "GitHub 不可用", "path", r.URL.Path, "error", err)
+		writeError(w, http.StatusServiceUnavailable, "GitHub 暂时无法访问，请稍后再试")
 	default:
 		// 详细错误只写日志，不返回给调用方
 		a.logger.ErrorContext(r.Context(), "请求失败", "method", r.Method, "path", r.URL.Path, "error", err)

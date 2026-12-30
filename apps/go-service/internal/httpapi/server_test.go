@@ -21,7 +21,10 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 
+	"team-ticket/go-service/internal/cache"
+	"team-ticket/go-service/internal/github"
 	"team-ticket/go-service/internal/store"
 )
 
@@ -30,10 +33,29 @@ const testDB = "team_ticket_test"
 
 var testSecret = []byte("test-secret-test-secret-test-secret")
 
-// newTestServer 每次重建独立的测试库，不碰开发数据。
+// newTestServer 用在不需要 GitHub 的测试。地址故意连不上，保证测试不会访问真实网络。
+func newTestServer(t *testing.T) (http.Handler, *pgxpool.Pool) {
+	t.Helper()
+	return newTestServerWith(t, "http://127.0.0.1:1")
+}
+
+// 测试用 Redis 的 1 号库，开发用的是 0 号库，互不影响。
+const testRedisURL = "redis://localhost:6379/1"
+
+func newTestCache(t *testing.T, redisURL string) *cache.Cache {
+	t.Helper()
+	c, err := cache.New(redisURL, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+// newTestServerWith 每次重建独立的测试库，不碰开发数据。
 //
 // 【语法】t *testing.T 是测试工具对象：t.Fatal 立刻结束这个测试，t.Errorf 记录失败但继续跑。
-func newTestServer(t *testing.T) (http.Handler, *pgxpool.Pool) {
+func newTestServerWith(t *testing.T, githubURL string) (http.Handler, *pgxpool.Pool) {
 	// 标记为辅助函数，报错时显示调用它的那一行。
 	t.Helper()
 	ctx := context.Background()
@@ -85,7 +107,17 @@ func newTestServer(t *testing.T) (http.Handler, *pgxpool.Pool) {
 			t.Fatalf("执行 %q: %v", f, err)
 		}
 	}
-	return New(store.New(pool), testSecret, slog.New(slog.NewTextHandler(io.Discard, nil))), pool
+	options, err := redis.ParseURL(testRedisURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rdb := redis.NewClient(options)
+	defer rdb.Close()
+	if err := rdb.FlushDB(ctx).Err(); err != nil {
+		t.Fatalf("连接测试 Redis 失败，请先运行 pnpm db:start: %v", err)
+	}
+	c := newTestCache(t, testRedisURL)
+	return New(store.New(pool), github.New(githubURL, "", c), c, testSecret, slog.New(slog.NewTextHandler(io.Discard, nil))), pool
 }
 
 // token 生成一个测试用的内部令牌。
@@ -294,7 +326,7 @@ func TestUpdateTicket(t *testing.T) {
 
 // TestInternalToken 检查没有令牌、令牌过期、密钥不对时都返回 401。
 func TestInternalToken(t *testing.T) {
-	h := New(nil, testSecret, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h := New(nil, nil, nil, testSecret, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	now := time.Now()
 	// 【语法】遍历 map 时得到“键, 值”，顺序不固定。
 	for name, tok := range map[string]string{

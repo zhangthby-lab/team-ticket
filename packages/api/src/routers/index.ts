@@ -1,4 +1,5 @@
 import { protectedProcedure, publicProcedure, router } from "../index";
+import { contactRouter } from "./contact";
 import { memberRouter } from "./member";
 import { teamRouter } from "./team";
 import { ticketRouter } from "./ticket";
@@ -12,6 +13,7 @@ export const appRouter = router({
 		message: "This is private",
 		user: ctx.session.user,
 	})),
+	contact: contactRouter,
 	member: memberRouter,
 	team: teamRouter,
 	ticket: ticketRouter,

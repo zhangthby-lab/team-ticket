@@ -54,9 +54,14 @@ export default function Tickets({ teamId }: { teamId: string }) {
 				<h1 className="text-2xl font-semibold">
 					{team.data?.name ?? "加载中…"}
 				</h1>
-				<Link className="shrink-0 underline" href={`/teams/${teamId}/members`}>
-					团队成员
-				</Link>
+				<nav className="flex shrink-0 gap-4">
+					<Link className="underline" href={`/teams/${teamId}/members`}>
+						团队成员
+					</Link>
+					<Link className="underline" href={`/teams/${teamId}/contacts`}>
+						联系人
+					</Link>
+				</nav>
 			</div>
 			<form
 				className="space-y-3"

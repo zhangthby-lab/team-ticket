@@ -28,6 +28,18 @@ export const memberSchema = z.object({
 	joinedAt: z.string(),
 });
 
+const githubUserSchema = z.object({
+	githubId: z.number(),
+	login: z.string(),
+	name: z.string().nullable(),
+	avatarUrl: z.string().nullable(),
+});
+
+export const contactSchema = githubUserSchema.extend({
+	id: z.uuid(),
+	createdAt: z.string(),
+});
+
 const okSchema = z.object({ ok: z.literal(true) });
 const errorSchema = z.object({ message: z.string() });
 
@@ -37,6 +49,7 @@ const errorCodes = {
 	404: "NOT_FOUND",
 	409: "CONFLICT",
 	429: "TOO_MANY_REQUESTS",
+	503: "SERVICE_UNAVAILABLE",
 } as const;
 
 export type GoConfig = {
@@ -130,6 +143,31 @@ export function createGoClient(config: GoConfig) {
 				okSchema,
 				"DELETE",
 				`/teams/${teamId}/members/${encodeURIComponent(targetId)}`,
+			),
+		searchGithubUsers: (userId: string, teamId: string, keyword: string) =>
+			request(
+				userId,
+				z.array(githubUserSchema),
+				"GET",
+				`/teams/${teamId}/github-users?${new URLSearchParams({ q: keyword })}`,
+			),
+		listContacts: (userId: string, teamId: string) =>
+			request(
+				userId,
+				z.array(contactSchema),
+				"GET",
+				`/teams/${teamId}/contacts`,
+			),
+		addContact: (userId: string, teamId: string, login: string) =>
+			request(userId, contactSchema, "POST", `/teams/${teamId}/contacts`, {
+				login,
+			}),
+		removeContact: (userId: string, teamId: string, contactId: string) =>
+			request(
+				userId,
+				okSchema,
+				"DELETE",
+				`/teams/${teamId}/contacts/${contactId}`,
 			),
 		listTickets: (userId: string, teamId: string) =>
 			request(userId, z.array(ticketSchema), "GET", `/teams/${teamId}/tickets`),
