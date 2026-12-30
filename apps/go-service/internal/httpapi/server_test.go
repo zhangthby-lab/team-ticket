@@ -1,0 +1,176 @@
+// 【语法】文件名以 _test.go 结尾就是测试文件，用 go test 运行，不会打进正式程序。
+
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"team-ticket/go-service/internal/store"
+)
+
+// 【语法】const 是常量，编译时就确定，之后不能改。
+const testDB = "team_ticket_test"
+
+var testSecret = []byte("test-secret-test-secret-test-secret")
+
+// newTestServer 每次重建独立的测试库，不碰开发数据。
+//
+// 【语法】t *testing.T 是测试工具对象：t.Fatal 立刻结束这个测试，t.Errorf 记录失败但继续跑。
+func newTestServer(t *testing.T) http.Handler {
+	// 标记为辅助函数，报错时显示调用它的那一行。
+	t.Helper()
+	ctx := context.Background()
+	adminURL := os.Getenv("TEST_ADMIN_DATABASE_URL")
+	if adminURL == "" {
+		adminURL = "postgresql://postgres:password@localhost:5433/postgres"
+	}
+	admin, err := pgx.Connect(ctx, adminURL)
+	if err != nil {
+		t.Fatalf("连接测试数据库失败，请先运行 pnpm db:start: %v", err)
+	}
+	defer admin.Close(ctx)
+	// 【语法】for ... range 遍历切片，每次得到“下标, 值”，_ 表示不要下标。Go 只有 for，没有 while。
+	for _, q := range []string{"DROP DATABASE IF EXISTS " + testDB + " WITH (FORCE)", "CREATE DATABASE " + testDB} {
+		if _, err := admin.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg, err := pgxpool.ParseConfig(adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.Database = testDB
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 测试结束后自动关闭连接池。
+	t.Cleanup(pool.Close)
+
+	files, err := filepath.Glob("../../../../packages/db/src/migrations/*/migration.sql")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("找不到迁移文件: %v", err)
+	}
+	sort.Strings(files)
+	// 【语法】append 往切片末尾加元素，返回新切片，要重新赋值。这里加的空字符串代表最后一步：插入测试用户。
+	files = append(files, "")
+	for _, f := range files {
+		sql := `INSERT INTO "user" (id, name, email) VALUES ('wang','小王','w@test.dev'),('li','小李','l@test.dev')`
+		if f != "" {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sql = string(b)
+		}
+		if _, err := pool.Exec(ctx, sql, pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatalf("执行 %q: %v", f, err)
+		}
+	}
+	return New(store.New(pool), testSecret, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+// token 生成一个测试用的内部令牌。
+func token(t *testing.T, user string, expires time.Time, secret []byte) string {
+	t.Helper()
+	s, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{
+		Subject: user, Issuer: "node-api", Audience: jwt.ClaimStrings{"go-service"},
+		ExpiresAt: jwt.NewNumericDate(expires),
+	}).SignedString(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// call 不走真实网络，直接把请求交给处理器，返回记录下来的响应。
+func call(h http.Handler, tok, method, path, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	if tok != "" {
+		r.Header.Set("Authorization", "Bearer "+tok)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+// TestTeamIsolation 检查外人看不到、也改不了别的团队的数据。
+// 【语法】以 Test 开头、参数是 *testing.T 的函数会被 go test 自动运行。
+func TestTeamIsolation(t *testing.T) {
+	h := newTestServer(t)
+	soon := time.Now().Add(time.Minute)
+	wang, li := token(t, "wang", soon, testSecret), token(t, "li", soon, testSecret)
+
+	w := call(h, wang, "POST", "/teams", `{"name":"A 团队"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("创建团队: %d %s", w.Code, w.Body)
+	}
+	var team store.Team
+	// 【语法】Unmarshal 把 JSON 字节转成结构体，类似 JSON.parse。
+	if err := json.Unmarshal(w.Body.Bytes(), &team); err != nil {
+		t.Fatal(err)
+	}
+	if team.Role != "admin" {
+		t.Errorf("创建者应该是 admin，得到 %q", team.Role)
+	}
+	tickets := "/teams/" + team.ID + "/tickets"
+
+	// 【语法】一个匿名结构体的切片，每行是一个用例，值按字段顺序填。这叫表格驱动测试，是 Go 的常见写法。
+	cases := []struct {
+		name, tok, method, path, body string
+		want                          int
+		contains                      string
+	}{
+		{"成员能建工单", wang, "POST", tickets, `{"title":"打印机坏了","description":""}`, 201, "open"},
+		{"成员能看到工单", wang, "GET", tickets, "", 200, "打印机坏了"},
+		{"外人看不到工单", li, "GET", tickets, "", 404, ""},
+		{"外人不能建工单", li, "POST", tickets, `{"title":"x","description":""}`, 404, ""},
+		{"外人看不到团队", li, "GET", "/teams/" + team.ID, "", 404, ""},
+		{"外人的团队列表是空数组", li, "GET", "/teams", "", 200, "[]"},
+		{"标题不能为空", wang, "POST", tickets, `{"title":"  ","description":""}`, 400, ""},
+		{"ID 格式错误", wang, "GET", "/teams/abc/tickets", "", 400, ""},
+	}
+	for _, c := range cases {
+		// t.Run 给每个用例单独起名，失败时能看出是哪一个。
+		t.Run(c.name, func(t *testing.T) {
+			w := call(h, c.tok, c.method, c.path, c.body)
+			if w.Code != c.want || !strings.Contains(w.Body.String(), c.contains) {
+				t.Errorf("得到 %d %s，期望 %d 且包含 %q", w.Code, w.Body, c.want, c.contains)
+			}
+		})
+	}
+}
+
+// TestInternalToken 检查没有令牌、令牌过期、密钥不对时都返回 401。
+func TestInternalToken(t *testing.T) {
+	h := New(nil, testSecret, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	now := time.Now()
+	// 【语法】遍历 map 时得到“键, 值”，顺序不固定。
+	for name, tok := range map[string]string{
+		"没有令牌": "",
+		"已过期":  token(t, "wang", now.Add(-time.Minute), testSecret),
+		"密钥不对": token(t, "wang", now.Add(time.Minute), []byte("wrong-secret-wrong-secret-wrong-secret")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if w := call(h, tok, "GET", "/teams", ""); w.Code != http.StatusUnauthorized {
+				t.Errorf("得到 %d，期望 401", w.Code)
+			}
+		})
+	}
+}

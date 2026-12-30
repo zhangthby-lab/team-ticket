@@ -1,0 +1,172 @@
+// 【语法】Go 小抄（标了【语法】的注释都是讲 Go 写法的，看熟了可以删）
+//   :=            声明新变量并赋值，类型自动推断，类似 JS 的 let x = ...
+//   =             给已经存在的变量重新赋值
+//   nil           空值，类似 null
+//   *T            指针类型：保存“T 在内存里的地址”
+//   &x            取 x 的地址，得到一个指针
+//   []T           T 的切片，类似 TS 的 T[]
+//   大写开头的名字  别的包可以用，类似 export；小写开头只能在本包里用
+// Go 没有 try/catch：函数把错误当成普通返回值交回来，所以到处是 if err != nil。
+
+// Package store 负责所有数据库读写。
+// 【语法】每个文件开头都要写包名。同一个文件夹是同一个包，里面的文件互相用不需要 import。
+package store
+
+// 【语法】导入别的包。上面一组是 Go 自带的，下面一组是第三方的。导入了却不用会编译报错。
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// ErrNotFound 表示数据不存在，或当前用户无权看到它。
+// 两种情况故意不区分，避免别人试探出哪些团队存在。
+// 【语法】var 声明变量，可以写在函数外面，:= 只能写在函数里面。
+var ErrNotFound = errors.New("不存在或无权访问")
+
+// 【语法】type 名字 struct 定义一种数据结构，类似 TS 的 interface。每行是“字段名 类型”，类型写在后面。
+// 反引号里的叫标签（tag）：json 决定转成 JSON 时的字段名，db 决定对应数据库的哪一列。
+type Team struct {
+	ID        string    `json:"id" db:"id"`
+	Name      string    `json:"name" db:"name"`
+	Role      string    `json:"role" db:"role"`
+	CreatedAt time.Time `json:"createdAt" db:"created_at"`
+}
+
+type Ticket struct {
+	ID          string `json:"id" db:"id"`
+	Title       string `json:"title" db:"title"`
+	Description string `json:"description" db:"description"`
+	Status      string `json:"status" db:"status"`
+	// 【语法】*string 是字符串指针，可以是 nil，类似 string | null。普通 string 不能为空值，默认是 ""。
+	AssigneeID   *string   `json:"assigneeId" db:"assignee_id"`
+	AssigneeName *string   `json:"assigneeName" db:"assignee_name"`
+	CreatedAt    time.Time `json:"createdAt" db:"created_at"`
+}
+
+// 【语法】Store 只有一个字段 pool（数据库连接池）。小写开头，所以别的包碰不到，类似 private。
+type Store struct{ pool *pgxpool.Pool }
+
+// 【语法】func 函数名(参数名 类型) 返回类型。Go 没有 class 和 constructor，习惯写一个 New 函数来创建对象。
+// &Store{pool: pool} 表示创建一个 Store，并返回它的指针。
+func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+
+// 【语法】函数名前面的 (s *Store) 叫接收者，表示这是 Store 的方法，s 相当于 JS 的 this。
+// ctx 用来传递“取消”和“超时”信号，类似 AbortSignal，按惯例放在第一个参数。
+func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
+
+// CreateTeam 创建团队，并把创建者设为管理员。
+// 两次写入放在同一个事务里：要么都成功，要么都不生效。
+//
+// 【语法】userID, name string 是简写，两个参数都是 string。
+// (Team, error) 表示一次返回两个值：结果和错误。
+func (s *Store) CreateTeam(ctx context.Context, userID, name string) (Team, error) {
+	// 【语法】创建一个 Team。没写的字段自动是零值：字符串是 ""，数字是 0，指针是 nil。
+	team := Team{Name: name, Role: "admin"}
+	// 【语法】把一个匿名函数当参数传进去，类似 JS 的回调。tx 就是这个事务。
+	// 回调返回 nil 就提交（COMMIT），返回错误就全部撤销（ROLLBACK）。
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// $1、$2 是占位符，依次对应后面的 name、userID。参数和 SQL 分开传，可以防 SQL 注入。
+		err := tx.QueryRow(ctx,
+			`INSERT INTO team (name, created_by) VALUES ($1, $2) RETURNING id, created_at`,
+			name, userID,
+		// 【语法】Scan 把查到的列依次填进变量。传 &（地址）它才能改到原来的变量，不传地址只会改到副本。
+		).Scan(&team.ID, &team.CreatedAt)
+		if err != nil {
+			// 【语法】%w 把原始错误包在新错误里，外层以后还能用 errors.Is 认出它。
+			return fmt.Errorf("写入团队: %w", err)
+		}
+		// 【语法】Exec 用来执行不需要读取结果行的 SQL。它返回两个值，_ 表示第一个不要。
+		// 这里用 = 而不是 :=，因为 err 前面已经声明过。
+		_, err = tx.Exec(ctx,
+			`INSERT INTO team_member (user_id, team_id, role) VALUES ($1, $2, 'admin')`,
+			userID, team.ID,
+		)
+		if err != nil {
+			return fmt.Errorf("写入团队成员: %w", err)
+		}
+		return nil
+	})
+	// 【语法】同时返回两个值。调用方这样接：team, err := s.CreateTeam(...)
+	return team, err
+}
+
+// ListTeams 返回用户加入的所有团队。
+// 【语法】[]Team 是 Team 的切片，类似 TS 的 Team[]。
+func (s *Store) ListTeams(ctx context.Context, userID string) ([]Team, error) {
+	// 【语法】反引号字符串可以换行，类似 JS 的模板字符串，但不能写 ${} 插值。
+	rows, err := s.pool.Query(ctx, `
+		SELECT t.id, t.name, m.role, t.created_at
+		FROM team_member m
+		JOIN team t ON t.id = m.team_id
+		WHERE m.user_id = $1
+		ORDER BY t.created_at DESC, t.id`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("查询团队: %w", err)
+	}
+	// 【语法】[Team] 是泛型参数，类似 TS 的 <Team>。这句把每一行按 db 标签转成 Team，再收集成切片。
+	return pgx.CollectRows(rows, pgx.RowToStructByName[Team])
+}
+
+// GetTeam 返回团队和当前用户在其中的角色；不是成员时返回 ErrNotFound。
+func (s *Store) GetTeam(ctx context.Context, userID, teamID string) (Team, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT t.id, t.name, m.role, t.created_at
+		FROM team_member m
+		JOIN team t ON t.id = m.team_id
+		WHERE m.user_id = $1 AND m.team_id = $2`, userID, teamID)
+	if err != nil {
+		// 【语法】Team{} 是空的 Team。Team 不是指针，不能返回 nil，所以出错时用空值占位。
+		return Team{}, fmt.Errorf("查询团队: %w", err)
+	}
+	team, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Team])
+	// 【语法】errors.Is 判断是不是某种错误，被 %w 包过也认得出，所以不要用 == 比较。
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Team{}, ErrNotFound
+	}
+	return team, err
+}
+
+// ListTickets 先确认用户是成员，再返回最新的 100 张工单。
+func (s *Store) ListTickets(ctx context.Context, userID, teamID string) ([]Ticket, error) {
+	// 【语法】if 里可以先执行一句再判断，用分号隔开。这里的 err 只在这个 if 里有效。
+	if _, err := s.GetTeam(ctx, userID, teamID); err != nil {
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT k.id, k.title, k.description, k.status, k.assignee_id,
+		       u.name AS assignee_name, k.created_at
+		FROM ticket k
+		LEFT JOIN "user" u ON u.id = k.assignee_id
+		WHERE k.team_id = $1
+		ORDER BY k.created_at DESC, k.id
+		LIMIT 100`, teamID)
+	if err != nil {
+		return nil, fmt.Errorf("查询工单: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByName[Ticket])
+}
+
+// CreateTicket 把权限检查写进同一条 SQL：不是团队成员时查不到行，也就插不进去。
+func (s *Store) CreateTicket(ctx context.Context, userID, teamID, title, description string) (Ticket, error) {
+	ticket := Ticket{Title: title, Description: description}
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO ticket (team_id, title, description, created_by)
+		SELECT m.team_id, $3, $4, m.user_id
+		FROM team_member m
+		WHERE m.user_id = $1 AND m.team_id = $2
+		RETURNING id, status, created_at`,
+		userID, teamID, title, description,
+	).Scan(&ticket.ID, &ticket.Status, &ticket.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Ticket{}, ErrNotFound
+	}
+	if err != nil {
+		return Ticket{}, fmt.Errorf("写入工单: %w", err)
+	}
+	return ticket, nil
+}

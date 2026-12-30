@@ -1,0 +1,108 @@
+import { TRPCError } from "@trpc/server";
+import { SignJWT } from "jose";
+import { z } from "zod";
+
+export const teamSchema = z.object({
+	id: z.uuid(),
+	name: z.string(),
+	role: z.enum(["admin", "member"]),
+	createdAt: z.string(),
+});
+
+export const ticketSchema = z.object({
+	id: z.uuid(),
+	title: z.string(),
+	description: z.string(),
+	status: z.enum(["open", "in_progress", "closed"]),
+	assigneeId: z.string().nullable(),
+	assigneeName: z.string().nullable(),
+	createdAt: z.string(),
+});
+
+const errorSchema = z.object({ message: z.string() });
+
+const errorCodes = {
+	400: "BAD_REQUEST",
+	404: "NOT_FOUND",
+	409: "CONFLICT",
+	429: "TOO_MANY_REQUESTS",
+} as const;
+
+export type GoConfig = {
+	GO_SERVICE_URL: string;
+	INTERNAL_JWT_SECRET: string;
+};
+
+export type GoClient = ReturnType<typeof createGoClient>;
+
+export function createGoClient(config: GoConfig) {
+	const secret = new TextEncoder().encode(config.INTERNAL_JWT_SECRET);
+
+	// 令牌只活 60 秒，只给 Go 服务用；userId 来自登录会话，不来自前端
+	const signToken = (userId: string) =>
+		new SignJWT()
+			.setProtectedHeader({ alg: "HS256" })
+			.setSubject(userId)
+			.setIssuer("node-api")
+			.setAudience("go-service")
+			.setIssuedAt()
+			.setExpirationTime("60s")
+			.sign(secret);
+
+	async function request<T extends z.ZodType>(
+		userId: string,
+		schema: T,
+		method: "GET" | "POST",
+		path: string,
+		body?: unknown,
+	): Promise<z.output<T>> {
+		let response: Response;
+		let data: unknown;
+		try {
+			response = await fetch(new URL(path, config.GO_SERVICE_URL), {
+				method,
+				headers: {
+					Authorization: `Bearer ${await signToken(userId)}`,
+					"Content-Type": "application/json",
+				},
+				body: body === undefined ? undefined : JSON.stringify(body),
+				signal: AbortSignal.timeout(6000),
+			});
+			data = await response.json();
+		} catch (cause) {
+			// Go 没启动、网络断开或超时，都会走到这里
+			throw new TRPCError({
+				code: "SERVICE_UNAVAILABLE",
+				message: "工单服务暂时不可用，请稍后再试",
+				cause,
+			});
+		}
+
+		if (!response.ok) {
+			const code = errorCodes[response.status as keyof typeof errorCodes];
+			const parsed = errorSchema.safeParse(data);
+			throw new TRPCError({
+				code: code ?? "INTERNAL_SERVER_ERROR",
+				message: code && parsed.success ? parsed.data.message : "服务内部错误",
+			});
+		}
+		return schema.parse(data);
+	}
+
+	return {
+		listTeams: (userId: string) =>
+			request(userId, z.array(teamSchema), "GET", "/teams"),
+		createTeam: (userId: string, input: { name: string }) =>
+			request(userId, teamSchema, "POST", "/teams", input),
+		getTeam: (userId: string, teamId: string) =>
+			request(userId, teamSchema, "GET", `/teams/${teamId}`),
+		listTickets: (userId: string, teamId: string) =>
+			request(userId, z.array(ticketSchema), "GET", `/teams/${teamId}/tickets`),
+		createTicket: (
+			userId: string,
+			teamId: string,
+			input: { title: string; description: string },
+		) =>
+			request(userId, ticketSchema, "POST", `/teams/${teamId}/tickets`, input),
+	};
+}

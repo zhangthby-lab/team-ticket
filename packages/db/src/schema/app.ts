@@ -1,0 +1,107 @@
+import { sql } from "drizzle-orm";
+import {
+	bigint,
+	check,
+	index,
+	pgTable,
+	primaryKey,
+	text,
+	timestamp,
+	unique,
+	uuid,
+} from "drizzle-orm/pg-core";
+
+import { user } from "./auth";
+
+const createdAt = () =>
+	timestamp("created_at", { withTimezone: true }).defaultNow().notNull();
+const updatedAt = () =>
+	timestamp("updated_at", { withTimezone: true }).defaultNow().notNull();
+
+export const team = pgTable("team", {
+	id: uuid("id").defaultRandom().primaryKey(),
+	name: text("name").notNull(),
+	createdBy: text("created_by").references(() => user.id, {
+		onDelete: "set null",
+	}),
+	createdAt: createdAt(),
+});
+
+// 用户和团队是多对多，角色属于"人和团队的关系"，所以放在关联表里
+export const teamMember = pgTable(
+	"team_member",
+	{
+		userId: text("user_id")
+			.notNull()
+			.references(() => user.id, { onDelete: "cascade" }),
+		teamId: uuid("team_id")
+			.notNull()
+			.references(() => team.id, { onDelete: "cascade" }),
+		role: text("role").notNull(),
+		createdAt: createdAt(),
+	},
+	(table) => [
+		// 联合主键自带唯一约束：一个人在一个团队里只能有一条记录
+		primaryKey({ columns: [table.userId, table.teamId] }),
+		index("team_member_team_id_idx").on(table.teamId),
+		check("team_member_role_check", sql`${table.role} in ('admin', 'member')`),
+	],
+);
+
+export const contact = pgTable(
+	"contact",
+	{
+		id: uuid("id").defaultRandom().primaryKey(),
+		teamId: uuid("team_id")
+			.notNull()
+			.references(() => team.id, { onDelete: "cascade" }),
+		// GitHub 用户名可以改，数字 ID 不会变
+		githubId: bigint("github_id", { mode: "number" }).notNull(),
+		githubLogin: text("github_login").notNull(),
+		name: text("name"),
+		avatarUrl: text("avatar_url"),
+		note: text("note").default("").notNull(),
+		createdBy: text("created_by").references(() => user.id, {
+			onDelete: "set null",
+		}),
+		createdAt: createdAt(),
+	},
+	(table) => [
+		unique("contact_team_github_unique").on(table.teamId, table.githubId),
+	],
+);
+
+export const ticket = pgTable(
+	"ticket",
+	{
+		id: uuid("id").defaultRandom().primaryKey(),
+		teamId: uuid("team_id")
+			.notNull()
+			.references(() => team.id, { onDelete: "cascade" }),
+		title: text("title").notNull(),
+		description: text("description").default("").notNull(),
+		status: text("status").default("open").notNull(),
+		// 人离开后工单要保留，所以是 set null，不是 cascade
+		assigneeId: text("assignee_id").references(() => user.id, {
+			onDelete: "set null",
+		}),
+		createdBy: text("created_by").references(() => user.id, {
+			onDelete: "set null",
+		}),
+		createdAt: createdAt(),
+		updatedAt: updatedAt(),
+	},
+	(table) => [
+		// 等号查询的列在前（team_id、status），排序的列在后（created_at）
+		index("ticket_team_status_created_idx").on(
+			table.teamId,
+			table.status,
+			table.createdAt.desc(),
+		),
+		index("ticket_assignee_id_idx").on(table.assigneeId),
+		check(
+			"ticket_status_check",
+			sql`${table.status} in ('open', 'in_progress', 'closed')`,
+		),
+	],
+);
