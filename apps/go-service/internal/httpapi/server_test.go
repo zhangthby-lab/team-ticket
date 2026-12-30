@@ -5,6 +5,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,7 +33,7 @@ var testSecret = []byte("test-secret-test-secret-test-secret")
 // newTestServer 每次重建独立的测试库，不碰开发数据。
 //
 // 【语法】t *testing.T 是测试工具对象：t.Fatal 立刻结束这个测试，t.Errorf 记录失败但继续跑。
-func newTestServer(t *testing.T) http.Handler {
+func newTestServer(t *testing.T) (http.Handler, *pgxpool.Pool) {
 	// 标记为辅助函数，报错时显示调用它的那一行。
 	t.Helper()
 	ctx := context.Background()
@@ -83,7 +85,7 @@ func newTestServer(t *testing.T) http.Handler {
 			t.Fatalf("执行 %q: %v", f, err)
 		}
 	}
-	return New(store.New(pool), testSecret, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return New(store.New(pool), testSecret, slog.New(slog.NewTextHandler(io.Discard, nil))), pool
 }
 
 // token 生成一个测试用的内部令牌。
@@ -113,7 +115,7 @@ func call(h http.Handler, tok, method, path, body string) *httptest.ResponseReco
 // TestTeamIsolation 检查外人看不到、也改不了别的团队的数据。
 // 【语法】以 Test 开头、参数是 *testing.T 的函数会被 go test 自动运行。
 func TestTeamIsolation(t *testing.T) {
-	h := newTestServer(t)
+	h, _ := newTestServer(t)
 	soon := time.Now().Add(time.Minute)
 	wang, li := token(t, "wang", soon, testSecret), token(t, "li", soon, testSecret)
 
@@ -154,6 +156,84 @@ func TestTeamIsolation(t *testing.T) {
 				t.Errorf("得到 %d %s，期望 %d 且包含 %q", w.Code, w.Body, c.want, c.contains)
 			}
 		})
+	}
+}
+
+// TestClaimTicket 让 100 个成员同时抢同一张工单，只能有 1 个人成功。
+func TestClaimTicket(t *testing.T) {
+	const people = 100
+	h, pool := newTestServer(t)
+	ctx := context.Background()
+	soon := time.Now().Add(time.Minute)
+
+	// mustDecode 发请求、检查状态码，并把响应解析到 dst。
+	mustDecode := func(tok, path, body string, want int, dst any) {
+		t.Helper()
+		w := call(h, tok, "POST", path, body)
+		if w.Code != want {
+			t.Fatalf("POST %s 得到 %d %s，期望 %d", path, w.Code, w.Body, want)
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wang := token(t, "wang", soon, testSecret)
+	var team store.Team
+	mustDecode(wang, "/teams", `{"name":"A 团队"}`, 201, &team)
+	var ticket store.Ticket
+	mustDecode(wang, "/teams/"+team.ID+"/tickets", `{"title":"打印机坏了","description":""}`, 201, &ticket)
+	claim := "/teams/" + team.ID + "/tickets/" + ticket.ID + "/claim"
+
+	if w := call(h, token(t, "li", soon, testSecret), "POST", claim, ""); w.Code != 404 {
+		t.Errorf("外人抢单得到 %d，期望 404", w.Code)
+	}
+
+	// 【语法】[]string 切片，make 先准备好 100 个空位。
+	tokens := make([]string, people)
+	for i := range people {
+		id := fmt.Sprintf("u%d", i)
+		if _, err := pool.Exec(ctx, `INSERT INTO "user" (id, name, email) VALUES ($1, $1, $1 || '@test.dev')`, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO team_member (user_id, team_id, role) VALUES ($1, $2, 'member')`, id, team.ID); err != nil {
+			t.Fatal(err)
+		}
+		tokens[i] = token(t, id, soon, testSecret)
+	}
+
+	// 【语法】WaitGroup 用来等一组 goroutine 全部结束，类似 Promise.all。
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	codes := make([]int, people)
+	for i := range people {
+		wg.Go(func() {
+			<-start // 都停在这里等，保证尽量同时开始
+			codes[i] = call(h, tokens[i], "POST", claim, "").Code
+		})
+	}
+	// 【语法】close 关闭通道，所有在等它的 goroutine 会一起往下走。
+	close(start)
+	wg.Wait()
+
+	// 【语法】map[int]int 统计每种状态码出现几次；没出现过的键，读出来是 0。
+	count := map[int]int{}
+	winner := -1
+	for i, code := range codes {
+		count[code]++
+		if code == 200 {
+			winner = i
+		}
+	}
+	t.Logf("%d 人同时抢，各状态码的次数：%v", people, count)
+	if count[200] != 1 || count[409] != people-1 {
+		t.Fatalf("应该 1 人成功、%d 人得到 409，实际 %v", people-1, count)
+	}
+
+	// 抢到的人再点一次也算成功，而且数据库里的负责人就是他。
+	var again store.Ticket
+	mustDecode(tokens[winner], claim, "", 200, &again)
+	if want := fmt.Sprintf("u%d", winner); again.AssigneeID == nil || *again.AssigneeID != want {
+		t.Errorf("负责人应该是 %s，得到 %v", want, again.AssigneeID)
 	}
 }
 

@@ -36,6 +36,16 @@ export default function Tickets({ teamId }: { teamId: string }) {
 			onError: (error) => toast.error(error.message),
 		}),
 	);
+	const claimTicket = useMutation(
+		trpc.ticket.claim.mutationOptions({
+			onSuccess: () => toast.success("抢单成功"),
+			onError: (error) => toast.error(error.message),
+			// 成功或失败都刷新列表，没抢到时也能看到是谁接走了
+			onSettled: () =>
+				queryClient.invalidateQueries(trpc.ticket.list.queryFilter({ teamId })),
+		}),
+	);
+
 	if (team.isError) {
 		return (
 			<main className="mx-auto w-full max-w-2xl space-y-4 p-6">
@@ -110,9 +120,22 @@ export default function Tickets({ teamId }: { teamId: string }) {
 								{ticket.description}
 							</p>
 						)}
-						<p className="text-muted-foreground text-xs">
-							负责人：{ticket.assigneeName ?? "暂无"}
-						</p>
+						<div className="flex items-center justify-between gap-4">
+							<p className="text-muted-foreground text-xs">
+								负责人：{ticket.assigneeName ?? "暂无"}
+							</p>
+							{ticket.status === "open" && !ticket.assigneeId && (
+								<Button
+									disabled={claimTicket.isPending}
+									onClick={() =>
+										claimTicket.mutate({ teamId, ticketId: ticket.id })
+									}
+									size="sm"
+								>
+									抢单
+								</Button>
+							)}
+						</div>
 					</li>
 				))}
 			</ul>

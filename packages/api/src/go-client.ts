@@ -104,5 +104,12 @@ export function createGoClient(config: GoConfig) {
 			input: { title: string; description: string },
 		) =>
 			request(userId, ticketSchema, "POST", `/teams/${teamId}/tickets`, input),
+		claimTicket: (userId: string, teamId: string, ticketId: string) =>
+			request(
+				userId,
+				ticketSchema,
+				"POST",
+				`/teams/${teamId}/tickets/${ticketId}/claim`,
+			),
 	};
 }

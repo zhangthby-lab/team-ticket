@@ -36,6 +36,7 @@ func New(s *store.Store, jwtSecret []byte, logger *slog.Logger) http.Handler {
 	private.HandleFunc("GET /teams/{teamID}", a.getTeam)
 	private.HandleFunc("GET /teams/{teamID}/tickets", a.listTickets)
 	private.HandleFunc("POST /teams/{teamID}/tickets", a.createTicket)
+	private.HandleFunc("POST /teams/{teamID}/tickets/{ticketID}/claim", a.claimTicket)
 
 	// /healthz 不需要登录，给负载均衡检查用；其他路径都要先过 requireUser。
 	root := http.NewServeMux()
@@ -89,7 +90,7 @@ func (a *api) createTeam(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) getTeam(w http.ResponseWriter, r *http.Request) {
-	teamID, ok := pathTeamID(w, r)
+	teamID, ok := pathID(w, r, "teamID")
 	if !ok {
 		return
 	}
@@ -98,7 +99,7 @@ func (a *api) getTeam(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) listTickets(w http.ResponseWriter, r *http.Request) {
-	teamID, ok := pathTeamID(w, r)
+	teamID, ok := pathID(w, r, "teamID")
 	if !ok {
 		return
 	}
@@ -107,7 +108,7 @@ func (a *api) listTickets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) createTicket(w http.ResponseWriter, r *http.Request) {
-	teamID, ok := pathTeamID(w, r)
+	teamID, ok := pathID(w, r, "teamID")
 	if !ok {
 		return
 	}
@@ -127,12 +128,27 @@ func (a *api) createTicket(w http.ResponseWriter, r *http.Request) {
 	a.respond(w, r, http.StatusCreated, ticket, err)
 }
 
-// pathTeamID 从网址里取团队 ID，并检查是不是合法的 UUID。
+// claimTicket 处理抢单请求。抢单的人只能是当前用户，所以不需要请求体。
+func (a *api) claimTicket(w http.ResponseWriter, r *http.Request) {
+	teamID, ok := pathID(w, r, "teamID")
+	if !ok {
+		return
+	}
+	// 【语法】ok 上面已经声明过，但 ticketID 是新变量，所以仍然可以用 :=
+	ticketID, ok := pathID(w, r, "ticketID")
+	if !ok {
+		return
+	}
+	ticket, err := a.store.ClaimTicket(r.Context(), userID(r), teamID, ticketID)
+	a.respond(w, r, http.StatusOK, ticket, err)
+}
+
+// pathID 从网址里取指定名字的 ID，并检查是不是合法的 UUID。
 // 【语法】返回 (string, bool)：第二个值告诉调用方有没有成功。
-func pathTeamID(w http.ResponseWriter, r *http.Request) (string, bool) {
-	id, err := uuid.Parse(r.PathValue("teamID"))
+func pathID(w http.ResponseWriter, r *http.Request, name string) (string, bool) {
+	id, err := uuid.Parse(r.PathValue(name))
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "团队 ID 格式不正确")
+		writeError(w, http.StatusBadRequest, "ID 格式不正确")
 		return "", false
 	}
 	return id.String(), true
@@ -166,7 +182,10 @@ func (a *api) respond(w http.ResponseWriter, r *http.Request, status int, data a
 	case err == nil:
 		writeJSON(w, status, data)
 	case errors.Is(err, store.ErrNotFound):
-		writeError(w, http.StatusNotFound, "团队不存在，或你不是成员")
+		writeError(w, http.StatusNotFound, "团队或工单不存在，或你不是成员")
+	case errors.Is(err, store.ErrClaimed):
+		// 409 表示请求没问题，但和数据的当前状态冲突
+		writeError(w, http.StatusConflict, "手慢了，工单已被接走或已关闭")
 	default:
 		// 详细错误只写日志，不返回给调用方
 		a.logger.ErrorContext(r.Context(), "请求失败", "method", r.Method, "path", r.URL.Path, "error", err)

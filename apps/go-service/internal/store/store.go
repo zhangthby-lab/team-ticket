@@ -28,6 +28,9 @@ import (
 // 【语法】var 声明变量，可以写在函数外面，:= 只能写在函数里面。
 var ErrNotFound = errors.New("不存在或无权访问")
 
+// ErrClaimed 表示工单已经被接走，或已经关闭，不能再抢。
+var ErrClaimed = errors.New("工单已被接走或已关闭")
+
 // 【语法】type 名字 struct 定义一种数据结构，类似 TS 的 interface。每行是“字段名 类型”，类型写在后面。
 // 反引号里的叫标签（tag）：json 决定转成 JSON 时的字段名，db 决定对应数据库的哪一列。
 type Team struct {
@@ -169,4 +172,65 @@ func (s *Store) CreateTicket(ctx context.Context, userID, teamID, title, descrip
 		return Ticket{}, fmt.Errorf("写入工单: %w", err)
 	}
 	return ticket, nil
+}
+
+// ClaimTicket 抢单：同一张工单只有一个人能抢到。
+//
+// “检查有没有人接”和“写上自己”是同一条 UPDATE，中间没有空档。
+// 两个人同时抢时，数据库会锁住这一行，后到的人等前一个提交后重新检查条件，
+// 这时 assignee_id 已经不是空的，所以改到 0 行。
+func (s *Store) ClaimTicket(ctx context.Context, userID, teamID, ticketID string) (Ticket, error) {
+	rows, err := s.pool.Query(ctx, `
+		UPDATE ticket
+		SET assignee_id = $1, status = 'in_progress', updated_at = now()
+		WHERE id = $2
+		  AND team_id = $3
+		  AND assignee_id IS NULL
+		  AND status = 'open'
+		  AND EXISTS (SELECT 1 FROM team_member WHERE user_id = $1 AND team_id = $3)
+		RETURNING id, title, description, status, assignee_id,
+		          (SELECT name FROM "user" WHERE id = $1) AS assignee_name, created_at`,
+		userID, ticketID, teamID)
+	if err != nil {
+		return Ticket{}, fmt.Errorf("抢单: %w", err)
+	}
+	ticket, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Ticket])
+	if err == nil {
+		return ticket, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return Ticket{}, fmt.Errorf("抢单: %w", err)
+	}
+
+	// 改到 0 行，再查一次原因：是看不到这张工单，还是已经被接走。
+	ticket, err = s.getTicket(ctx, userID, teamID, ticketID)
+	if err != nil {
+		return Ticket{}, err
+	}
+	// 已经是自己的，说明是重复点击或超时后重试，也算成功（幂等）。
+	// 【语法】AssigneeID 是指针，*ticket.AssigneeID 取出它指向的字符串。
+	// 要先判断不是 nil，否则对 nil 取值，程序会崩溃（panic）。
+	if ticket.AssigneeID != nil && *ticket.AssigneeID == userID && ticket.Status == "in_progress" {
+		return ticket, nil
+	}
+	return Ticket{}, ErrClaimed
+}
+
+// getTicket 返回一张工单；工单不存在或用户不是团队成员时返回 ErrNotFound。
+func (s *Store) getTicket(ctx context.Context, userID, teamID, ticketID string) (Ticket, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT k.id, k.title, k.description, k.status, k.assignee_id,
+		       u.name AS assignee_name, k.created_at
+		FROM ticket k
+		JOIN team_member m ON m.team_id = k.team_id AND m.user_id = $1
+		LEFT JOIN "user" u ON u.id = k.assignee_id
+		WHERE k.id = $2 AND k.team_id = $3`, userID, ticketID, teamID)
+	if err != nil {
+		return Ticket{}, fmt.Errorf("查询工单: %w", err)
+	}
+	ticket, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Ticket])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Ticket{}, ErrNotFound
+	}
+	return ticket, err
 }

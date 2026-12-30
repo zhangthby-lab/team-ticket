@@ -19,4 +19,9 @@ export const ticketRouter = router({
 		.mutation(({ ctx, input: { teamId, ...ticket } }) =>
 			ctx.go.createTicket(ctx.session.user.id, teamId, ticket),
 		),
+	claim: protectedProcedure
+		.input(z.object({ teamId: z.uuid(), ticketId: z.uuid() }))
+		.mutation(({ ctx, input }) =>
+			ctx.go.claimTicket(ctx.session.user.id, input.teamId, input.ticketId),
+		),
 });
