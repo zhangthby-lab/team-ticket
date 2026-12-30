@@ -34,6 +34,10 @@ func New(s *store.Store, jwtSecret []byte, logger *slog.Logger) http.Handler {
 	private.HandleFunc("GET /teams", a.listTeams)
 	private.HandleFunc("POST /teams", a.createTeam)
 	private.HandleFunc("GET /teams/{teamID}", a.getTeam)
+	private.HandleFunc("GET /teams/{teamID}/members", a.listMembers)
+	private.HandleFunc("POST /teams/{teamID}/members", a.addMember)
+	private.HandleFunc("PATCH /teams/{teamID}/members/{userID}", a.updateMemberRole)
+	private.HandleFunc("DELETE /teams/{teamID}/members/{userID}", a.removeMember)
 	private.HandleFunc("GET /teams/{teamID}/tickets", a.listTickets)
 	private.HandleFunc("POST /teams/{teamID}/tickets", a.createTicket)
 	private.HandleFunc("PATCH /teams/{teamID}/tickets/{ticketID}", a.updateTicket)
@@ -245,6 +249,17 @@ func (a *api) respond(w http.ResponseWriter, r *http.Request, status int, data a
 		writeError(w, http.StatusConflict, "内容已被别人修改，请取消编辑，查看最新内容后再改")
 	case errors.Is(err, store.ErrTicketClosed):
 		writeError(w, http.StatusConflict, "工单已关闭，不能修改")
+	case errors.Is(err, store.ErrForbidden):
+		// 403 表示知道你是谁，但你的角色不能做这件事
+		writeError(w, http.StatusForbidden, "只有管理员能做这个操作")
+	case errors.Is(err, store.ErrUserNotFound):
+		writeError(w, http.StatusNotFound, "没有用这个邮箱注册的用户")
+	case errors.Is(err, store.ErrMemberNotFound):
+		writeError(w, http.StatusNotFound, "这个人不在团队里")
+	case errors.Is(err, store.ErrAlreadyMember):
+		writeError(w, http.StatusConflict, "这个人已经在团队里了")
+	case errors.Is(err, store.ErrLastAdmin):
+		writeError(w, http.StatusConflict, "团队至少要有一个管理员")
 	default:
 		// 详细错误只写日志，不返回给调用方
 		a.logger.ErrorContext(r.Context(), "请求失败", "method", r.Method, "path", r.URL.Path, "error", err)

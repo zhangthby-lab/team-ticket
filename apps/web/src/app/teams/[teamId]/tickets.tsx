@@ -50,7 +50,14 @@ export default function Tickets({ teamId }: { teamId: string }) {
 			<Link className="text-muted-foreground hover:underline" href="/dashboard">
 				← 我的团队
 			</Link>
-			<h1 className="text-2xl font-semibold">{team.data?.name ?? "加载中…"}</h1>
+			<div className="flex items-center justify-between gap-4">
+				<h1 className="text-2xl font-semibold">
+					{team.data?.name ?? "加载中…"}
+				</h1>
+				<Link className="shrink-0 underline" href={`/teams/${teamId}/members`}>
+					团队成员
+				</Link>
+			</div>
 			<form
 				className="space-y-3"
 				onSubmit={(event) => {
