@@ -1,0 +1,101 @@
+name: CI
+
+# PR：只检查，不发布。合并到 main：检查通过后发布前端
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# 默认只给读代码的权限
+permissions:
+  contents: read
+
+jobs:
+  node:
+    name: 前端和 Node 检查
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # 后面的长串是固定的版本（commit），防止别人改了标签指向，换进恶意代码
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      # frozen-lockfile：版本必须和 pnpm-lock.yaml 完全一致
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm turbo run check-types --filter='!go-service'
+
+  go:
+    name: Go 检查
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # 测试要连真的数据库和 Redis，这里临时启动，任务结束就删掉
+    services:
+      postgres:
+        image: postgres:17 # 和线上的 Aurora 用同一个大版本
+        env:
+          POSTGRES_PASSWORD: password # 只在这台临时机器上用
+        ports: ["5433:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:8-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 5s --health-retries 20
+    defaults:
+      run:
+        working-directory: apps/go-service
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: apps/go-service/go.mod
+          cache-dependency-path: apps/go-service/go.sum
+      - run: go vet ./...
+      # race：检查多个 goroutine 有没有同时改同一份数据
+      - run: go test -race ./...
+
+  deploy-web:
+    name: 发布前端到 Cloudflare
+    # 上面两项都通过，并且是 main 分支，才会发布
+    needs: [node, go]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # 每个环境的网址和密钥都放在 GitHub 的 Environment 里，只有这个任务能读到。
+    # 以后加生产环境：新建 production 环境，填同名的值，再加一个需要审批的发布任务
+    environment:
+      name: staging
+      url: ${{ vars.WEB_URL }}
+    # 同一时间只发布一次，正在发布的不会被中断
+    concurrency:
+      group: deploy-web-staging
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      # 发布任务不用缓存，避免用到被别的任务改过的文件
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:cloudflare
+        env:
+          # 公开的网址，构建时写进网页代码
+          NEXT_PUBLIC_SERVER_URL: ${{ vars.WEB_URL }}
+      # 密钥只给这一步，安装和构建时都读不到
+      - run: pnpm exec wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
