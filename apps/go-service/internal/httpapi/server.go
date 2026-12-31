@@ -69,12 +69,9 @@ func withTimeout(next http.Handler, d time.Duration) http.Handler {
 	})
 }
 
-// health 检查服务和数据库是否正常。
+// health 只回答“这个进程还能处理请求吗”，故意不查数据库。
+// 如果查数据库，它一出问题，所有容器会同时被判为不健康而重启，但重启修不好数据库。
 func (a *api) health(w http.ResponseWriter, r *http.Request) {
-	if err := a.store.Ping(r.Context()); err != nil {
-		writeError(w, http.StatusServiceUnavailable, "数据库不可用")
-		return
-	}
 	// 【语法】map[string]string 是键和值都是字符串的映射，类似 TS 的 Record<string, string>。
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }

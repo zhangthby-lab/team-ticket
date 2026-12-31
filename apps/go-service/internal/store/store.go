@@ -65,13 +65,11 @@ type Store struct{ pool *pgxpool.Pool }
 // &Store{pool: pool} 表示创建一个 Store，并返回它的指针。
 func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
-// 【语法】函数名前面的 (s *Store) 叫接收者，表示这是 Store 的方法，s 相当于 JS 的 this。
-// ctx 用来传递“取消”和“超时”信号，类似 AbortSignal，按惯例放在第一个参数。
-func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
-
 // CreateTeam 创建团队，并把创建者设为管理员。
 // 两次写入放在同一个事务里：要么都成功，要么都不生效。
 //
+// 【语法】函数名前面的 (s *Store) 叫接收者，表示这是 Store 的方法，s 相当于 JS 的 this。
+// ctx 用来传递“取消”和“超时”信号，类似 AbortSignal，按惯例放在第一个参数。
 // 【语法】userID, name string 是简写，两个参数都是 string。
 // (Team, error) 表示一次返回两个值：结果和错误。
 func (s *Store) CreateTeam(ctx context.Context, userID, name string) (Team, error) {
