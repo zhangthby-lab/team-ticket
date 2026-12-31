@@ -9,6 +9,8 @@
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
   "services": [{ "binding": "WORKER_SELF_REFERENCE", "service": "team-ticket-staging-web" }],
+  // 只用自己的域名。不写的话，每次发布都会重新打开 workers.dev 地址
+  "workers_dev": false,
   "observability": { "enabled": true }
   // API_URL、ORIGIN_VERIFY_SECRET 在 Cloudflare 网页上设成 Secret，不写在这里（仓库是公开的）
 }
