@@ -10,6 +10,8 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   typedRoutes: true,
   reactCompiler: true,
+  // 只影响本地开发：那个悬浮图标会挡住用户菜单。报错时仍然会弹出来
+  devIndicators: false,
 };
 
 export default withVarlock(nextConfig);

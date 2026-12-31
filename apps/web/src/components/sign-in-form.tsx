@@ -1,131 +1,78 @@
 import { useForm } from "@tanstack/react-form";
 import { Button } from "@team-ticket/ui/components/button";
-import { Input } from "@team-ticket/ui/components/input";
-import { Label } from "@team-ticket/ui/components/label";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import z from "zod";
 
 import { authClient } from "@/lib/auth-client";
+import { authErrorMessage } from "@/lib/auth-error";
 
-import Loader from "./loader";
+import FormField from "./form-field";
 
-export default function SignInForm({ onSwitchToSignUp }: { onSwitchToSignUp: () => void }) {
-  const router = useRouter();
-  const { isPending } = authClient.useSession();
+export default function SignInForm() {
+	const router = useRouter();
+	const form = useForm({
+		defaultValues: { email: "", password: "" },
+		onSubmit: async ({ value }) => {
+			await authClient.signIn.email(value, {
+				onSuccess: () => router.push("/dashboard"),
+				onError: ({ error }) => {
+					toast.error(authErrorMessage(error));
+				},
+			});
+		},
+		validators: {
+			onSubmit: z.object({
+				email: z.email("请填写正确的邮箱"),
+				password: z.string().min(8, "密码至少 8 位"),
+			}),
+		},
+	});
 
-  const form = useForm({
-    defaultValues: {
-      email: "",
-      password: "",
-    },
-    onSubmit: async ({ value }) => {
-      await authClient.signIn.email(
-        {
-          email: value.email,
-          password: value.password,
-        },
-        {
-          onSuccess: () => {
-            router.push("/dashboard");
-            toast.success("Sign in successful");
-          },
-          onError: (error) => {
-            toast.error(error.error.message || error.error.statusText);
-          },
-        },
-      );
-    },
-    validators: {
-      onSubmit: z.object({
-        email: z.email("Invalid email address"),
-        password: z.string().min(8, "Password must be at least 8 characters"),
-      }),
-    },
-  });
-
-  if (isPending) {
-    return <Loader />;
-  }
-
-  return (
-    <div className="mx-auto w-full mt-10 max-w-md p-6">
-      <h1 className="mb-6 text-center text-3xl font-bold">Welcome Back</h1>
-
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          form.handleSubmit();
-        }}
-        className="space-y-4"
-      >
-        <div>
-          <form.Field name="email">
-            {(field) => (
-              <div className="space-y-2">
-                <Label htmlFor={field.name}>Email</Label>
-                <Input
-                  id={field.name}
-                  name={field.name}
-                  type="email"
-                  value={field.state.value}
-                  onBlur={field.handleBlur}
-                  onChange={(e) => field.handleChange(e.target.value)}
-                />
-                {field.state.meta.errors.map((error) => (
-                  <p key={error?.message} className="text-red-500">
-                    {error?.message}
-                  </p>
-                ))}
-              </div>
-            )}
-          </form.Field>
-        </div>
-
-        <div>
-          <form.Field name="password">
-            {(field) => (
-              <div className="space-y-2">
-                <Label htmlFor={field.name}>Password</Label>
-                <Input
-                  id={field.name}
-                  name={field.name}
-                  type="password"
-                  value={field.state.value}
-                  onBlur={field.handleBlur}
-                  onChange={(e) => field.handleChange(e.target.value)}
-                />
-                {field.state.meta.errors.map((error) => (
-                  <p key={error?.message} className="text-red-500">
-                    {error?.message}
-                  </p>
-                ))}
-              </div>
-            )}
-          </form.Field>
-        </div>
-
-        <form.Subscribe
-          selector={(state) => ({ canSubmit: state.canSubmit, isSubmitting: state.isSubmitting })}
-        >
-          {({ canSubmit, isSubmitting }) => (
-            <Button type="submit" className="w-full" disabled={!canSubmit || isSubmitting}>
-              {isSubmitting ? "Submitting..." : "Sign In"}
-            </Button>
-          )}
-        </form.Subscribe>
-      </form>
-
-      <div className="mt-4 text-center">
-        <Button
-          variant="link"
-          onClick={onSwitchToSignUp}
-          className="text-indigo-600 hover:text-indigo-800"
-        >
-          Need an account? Sign Up
-        </Button>
-      </div>
-    </div>
-  );
+	return (
+		<form
+			className="space-y-5"
+			noValidate
+			onSubmit={(event) => {
+				event.preventDefault();
+				form.handleSubmit();
+			}}
+		>
+			<form.Field name="email">
+				{(field) => (
+					<FormField
+						autoComplete="email"
+						errors={field.state.meta.errors}
+						label="邮箱"
+						name={field.name}
+						onBlur={field.handleBlur}
+						onValueChange={field.handleChange}
+						type="email"
+						value={field.state.value}
+					/>
+				)}
+			</form.Field>
+			<form.Field name="password">
+				{(field) => (
+					<FormField
+						autoComplete="current-password"
+						errors={field.state.meta.errors}
+						label="密码"
+						name={field.name}
+						onBlur={field.handleBlur}
+						onValueChange={field.handleChange}
+						type="password"
+						value={field.state.value}
+					/>
+				)}
+			</form.Field>
+			<form.Subscribe selector={(state) => state.isSubmitting}>
+				{(isSubmitting) => (
+					<Button className="w-full" disabled={isSubmitting} type="submit">
+						{isSubmitting ? "登录中…" : "登录"}
+					</Button>
+				)}
+			</form.Subscribe>
+		</form>
+	);
 }
