@@ -33,6 +33,18 @@ jobs:
     name: Go 检查
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # 测试要连真的数据库和 Redis，这里临时启动，任务结束就删掉
+    services:
+      postgres:
+        image: postgres:17 # 和线上的 Aurora 用同一个大版本
+        env:
+          POSTGRES_PASSWORD: password # 只在这台临时机器上用
+        ports: ["5433:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:8-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 5s --health-retries 20
     defaults:
       run:
         working-directory: apps/go-service
