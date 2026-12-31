@@ -5,11 +5,14 @@
   "scripts": {
     "dev": "next dev --port 3001",
     "build": "next build",
+    "build:cloudflare": "_VARLOCK_ALLOW_PLAINTEXT_FROZEN_ENV=1 opennextjs-cloudflare build",
+    "preview:cloudflare": "pnpm build:cloudflare && wrangler dev",
     "check-types": "tsc --noEmit",
     "start": "next start",
     "env:generate": "varlock codegen"
   },
   "dependencies": {
+    "@opennextjs/cloudflare": "1.21.2",
     "@swc/helpers": "^0.5.24",
     "@tanstack/react-form": "catalog:",
     "@tanstack/react-query": "catalog:",
@@ -38,6 +41,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "catalog:",
     "tailwindcss": "catalog:",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "wrangler": "4.177.0"
   }
 }
