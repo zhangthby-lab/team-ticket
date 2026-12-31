@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // 要和 Cloudflare 网页上的 Worker 名称一致
+  "name": "team-ticket-staging-web",
+  "main": "worker.ts",
+  "compatibility_date": "2026-12-15",
+  // nodejs_compat：Next.js 要用到 Node 的 API
+  // global_fetch_strictly_public：页面在服务端请求自己的域名时，照常走公网入口，再由 worker.ts 转发
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
+  "services": [{ "binding": "WORKER_SELF_REFERENCE", "service": "team-ticket-staging-web" }],
+  "observability": { "enabled": true }
+  // API_URL、ORIGIN_VERIFY_SECRET 在 Cloudflare 网页上设成 Secret，不写在这里（仓库是公开的）
+}
