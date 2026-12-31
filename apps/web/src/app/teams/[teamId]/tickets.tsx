@@ -11,11 +11,7 @@ import { toast } from "sonner";
 
 import { useTRPC } from "@/utils/trpc";
 
-const statusLabels = {
-	open: "待处理",
-	in_progress: "处理中",
-	closed: "已关闭",
-} as const;
+import TicketItem from "./ticket-item";
 
 export default function Tickets({ teamId }: { teamId: string }) {
 	const trpc = useTRPC();
@@ -36,16 +32,6 @@ export default function Tickets({ teamId }: { teamId: string }) {
 			onError: (error) => toast.error(error.message),
 		}),
 	);
-	const claimTicket = useMutation(
-		trpc.ticket.claim.mutationOptions({
-			onSuccess: () => toast.success("抢单成功"),
-			onError: (error) => toast.error(error.message),
-			// 成功或失败都刷新列表，没抢到时也能看到是谁接走了
-			onSettled: () =>
-				queryClient.invalidateQueries(trpc.ticket.list.queryFilter({ teamId })),
-		}),
-	);
-
 	if (team.isError) {
 		return (
 			<main className="mx-auto w-full max-w-2xl space-y-4 p-6">
@@ -64,7 +50,19 @@ export default function Tickets({ teamId }: { teamId: string }) {
 			<Link className="text-muted-foreground hover:underline" href="/dashboard">
 				← 我的团队
 			</Link>
-			<h1 className="text-2xl font-semibold">{team.data?.name ?? "加载中…"}</h1>
+			<div className="flex items-center justify-between gap-4">
+				<h1 className="text-2xl font-semibold">
+					{team.data?.name ?? "加载中…"}
+				</h1>
+				<nav className="flex shrink-0 gap-4">
+					<Link className="underline" href={`/teams/${teamId}/members`}>
+						团队成员
+					</Link>
+					<Link className="underline" href={`/teams/${teamId}/contacts`}>
+						联系人
+					</Link>
+				</nav>
+			</div>
 			<form
 				className="space-y-3"
 				onSubmit={(event) => {
@@ -110,33 +108,7 @@ export default function Tickets({ teamId }: { teamId: string }) {
 			)}
 			<ul className="divide-y border-y empty:hidden">
 				{tickets.data?.map((ticket) => (
-					<li className="space-y-1 py-3" key={ticket.id}>
-						<div className="flex justify-between gap-4">
-							<span className="font-medium break-words">{ticket.title}</span>
-							<span className="shrink-0">{statusLabels[ticket.status]}</span>
-						</div>
-						{ticket.description && (
-							<p className="text-muted-foreground break-words whitespace-pre-wrap">
-								{ticket.description}
-							</p>
-						)}
-						<div className="flex items-center justify-between gap-4">
-							<p className="text-muted-foreground text-xs">
-								负责人：{ticket.assigneeName ?? "暂无"}
-							</p>
-							{ticket.status === "open" && !ticket.assigneeId && (
-								<Button
-									disabled={claimTicket.isPending}
-									onClick={() =>
-										claimTicket.mutate({ teamId, ticketId: ticket.id })
-									}
-									size="sm"
-								>
-									抢单
-								</Button>
-							)}
-						</div>
-					</li>
+					<TicketItem key={ticket.id} teamId={teamId} ticket={ticket} />
 				))}
 			</ul>
 		</main>

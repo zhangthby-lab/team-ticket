@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "542ce571-5f75-4595-8ef1-2dc22c4ddd54",
+  "prevIds": [
+    "65dd7855-cfbe-4493-84fb-92bcdc4fc3cc"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ticket",
+        "version"
+      ],
+      "writes": [
+        "s|col|public.ticket.version",
+        "n|col|public.ticket.version",
+        "e|col|public.ticket.version"
+      ],
+      "reads": [
+        "n|tbl|public.ticket",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ticket",
+        "name": "version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

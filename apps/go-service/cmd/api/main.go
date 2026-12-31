@@ -18,6 +18,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"team-ticket/go-service/internal/cache"
+	"team-ticket/go-service/internal/github"
 	"team-ticket/go-service/internal/httpapi"
 	"team-ticket/go-service/internal/store"
 )
@@ -37,8 +39,9 @@ func run(logger *slog.Logger) error {
 	// 读取环境变量，类似 process.env.DATABASE_URL；没有设置时得到 ""。
 	databaseURL := os.Getenv("DATABASE_URL")
 	jwtSecret := os.Getenv("INTERNAL_JWT_SECRET")
-	if databaseURL == "" || len(jwtSecret) < 32 {
-		return errors.New("缺少 DATABASE_URL，或 INTERNAL_JWT_SECRET 不足 32 位")
+	redisURL := os.Getenv("REDIS_URL")
+	if databaseURL == "" || redisURL == "" || len(jwtSecret) < 32 {
+		return errors.New("缺少 DATABASE_URL 或 REDIS_URL，或 INTERNAL_JWT_SECRET 不足 32 位")
 	}
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -57,11 +60,20 @@ func run(logger *slog.Logger) error {
 	}
 	defer pool.Close()
 
+	redisCache, err := cache.New(redisURL, logger)
+	if err != nil {
+		return err
+	}
+	defer redisCache.Close()
+
+	// GITHUB_TOKEN 可以不填，只是每分钟能查的次数更少。
+	gh := github.New("https://api.github.com", os.Getenv("GITHUB_TOKEN"), redisCache)
+
 	// httpapi.New 返回处理请求的对象；[]byte(jwtSecret) 把字符串转成字节。各种 Timeout 防止慢连接一直占着资源。
 	// 【语法】5 * time.Second 就是 5 秒，Go 的时间带单位，不用自己换算毫秒。
 	server := &http.Server{
 		Addr:              ":" + port,
-		Handler:           httpapi.New(store.New(pool), []byte(jwtSecret), logger),
+		Handler:           httpapi.New(store.New(pool), gh, redisCache, []byte(jwtSecret), logger),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,

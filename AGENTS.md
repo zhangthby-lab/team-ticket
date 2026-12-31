@@ -29,13 +29,14 @@
 - 多步写入放在同一个事务里。SQL 用 `$1` 占位符传参，不拼接用户输入。
 - Go 直接用 `pgx` 写 SQL，不用 ORM 或 `sqlc`。
 - 表结构只在 `packages/db/src/schema` 里改，再生成迁移；不要用 `db:push`，不要改已经执行过的迁移。
+- Redis 只用来做缓存和限流，数据丢了也没关系；Redis 出错时照常处理请求。
 - 密钥只放在 `.env`，不提交、不打印。新增变量时同步更新 `.env.schema` 或 `.env.example`。
 
 ## 常用命令（在本目录运行）
 
 | 命令 | 作用 |
 |---|---|
-| `pnpm db:start` | 启动本地数据库（端口 5433） |
+| `pnpm db:start` | 启动本地 PostgreSQL（5433）和 Redis（6379） |
 | `pnpm dev:core` | 启动网页 3001、Node 3000、Go 8080 |
 | `pnpm db:generate` | 根据表结构生成迁移 |
 | `pnpm --filter @team-ticket/db db:migrate` | 执行迁移 |

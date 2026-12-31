@@ -3,6 +3,7 @@ import {
 	bigint,
 	check,
 	index,
+	integer,
 	pgTable,
 	primaryKey,
 	text,
@@ -81,6 +82,8 @@ export const ticket = pgTable(
 		title: text("title").notNull(),
 		description: text("description").default("").notNull(),
 		status: text("status").default("open").notNull(),
+		// 乐观锁：标题或描述每改一次就加 1，保存时用它判断内容有没有被别人改过
+		version: integer("version").default(1).notNull(),
 		// 人离开后工单要保留，所以是 set null，不是 cascade
 		assigneeId: text("assignee_id").references(() => user.id, {
 			onDelete: "set null",

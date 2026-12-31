@@ -19,5 +19,19 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # 缓存和限流。数据丢了也没关系，所以不存硬盘；内存满了就删最久没用的
+  redis:
+    image: redis:8-alpine
+    container_name: team-ticket-redis
+    command: redis-server --save "" --maxmemory 64mb --maxmemory-policy allkeys-lru
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
 volumes:
   team-ticket_postgres_data:

@@ -13,6 +13,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"team-ticket/go-service/internal/cache"
+	"team-ticket/go-service/internal/github"
 	"team-ticket/go-service/internal/store"
 )
 
@@ -20,13 +22,15 @@ import (
 // 【语法】*store.Store 是 store 包里的 Store 的指针；[]byte 是一串字节。
 type api struct {
 	store     *store.Store
+	github    *github.Client
+	cache     *cache.Cache
 	jwtSecret []byte
 	logger    *slog.Logger
 }
 
 // New 注册所有路由，返回处理请求的对象。
-func New(s *store.Store, jwtSecret []byte, logger *slog.Logger) http.Handler {
-	a := &api{store: s, jwtSecret: jwtSecret, logger: logger}
+func New(s *store.Store, gh *github.Client, c *cache.Cache, jwtSecret []byte, logger *slog.Logger) http.Handler {
+	a := &api{store: s, github: gh, cache: c, jwtSecret: jwtSecret, logger: logger}
 
 	// ServeMux 是 Go 自带的路由器。"GET /teams" 是“方法 路径”，{teamID} 是路径参数，类似 /teams/:teamID。
 	// 【语法】a.listTeams 后面没有括号，表示把函数本身传进去，不是现在调用。
@@ -34,9 +38,19 @@ func New(s *store.Store, jwtSecret []byte, logger *slog.Logger) http.Handler {
 	private.HandleFunc("GET /teams", a.listTeams)
 	private.HandleFunc("POST /teams", a.createTeam)
 	private.HandleFunc("GET /teams/{teamID}", a.getTeam)
+	private.HandleFunc("GET /teams/{teamID}/members", a.listMembers)
+	private.HandleFunc("POST /teams/{teamID}/members", a.addMember)
+	private.HandleFunc("PATCH /teams/{teamID}/members/{userID}", a.updateMemberRole)
+	private.HandleFunc("DELETE /teams/{teamID}/members/{userID}", a.removeMember)
+	private.HandleFunc("GET /teams/{teamID}/github-users", a.searchGithubUsers)
+	private.HandleFunc("GET /teams/{teamID}/contacts", a.listContacts)
+	private.HandleFunc("POST /teams/{teamID}/contacts", a.addContact)
+	private.HandleFunc("DELETE /teams/{teamID}/contacts/{contactID}", a.removeContact)
 	private.HandleFunc("GET /teams/{teamID}/tickets", a.listTickets)
 	private.HandleFunc("POST /teams/{teamID}/tickets", a.createTicket)
+	private.HandleFunc("PATCH /teams/{teamID}/tickets/{ticketID}", a.updateTicket)
 	private.HandleFunc("POST /teams/{teamID}/tickets/{ticketID}/claim", a.claimTicket)
+	private.HandleFunc("POST /teams/{teamID}/tickets/{ticketID}/close", a.closeTicket)
 
 	// /healthz 不需要登录，给负载均衡检查用；其他路径都要先过 requireUser。
 	root := http.NewServeMux()
@@ -55,12 +69,9 @@ func withTimeout(next http.Handler, d time.Duration) http.Handler {
 	})
 }
 
-// health 检查服务和数据库是否正常。
+// health 只回答“这个进程还能处理请求吗”，故意不查数据库。
+// 如果查数据库，它一出问题，所有容器会同时被判为不健康而重启，但重启修不好数据库。
 func (a *api) health(w http.ResponseWriter, r *http.Request) {
-	if err := a.store.Ping(r.Context()); err != nil {
-		writeError(w, http.StatusServiceUnavailable, "数据库不可用")
-		return
-	}
 	// 【语法】map[string]string 是键和值都是字符串的映射，类似 TS 的 Record<string, string>。
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -120,8 +131,7 @@ func (a *api) createTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Title = strings.TrimSpace(in.Title)
-	if !lengthBetween(in.Title, 1, 200) || !lengthBetween(in.Description, 0, 5000) {
-		writeError(w, http.StatusBadRequest, "标题需要 1～200 个字，描述最多 5000 个字")
+	if !validTicket(w, in.Title, in.Description) {
 		return
 	}
 	ticket, err := a.store.CreateTicket(r.Context(), userID(r), teamID, in.Title, in.Description)
@@ -141,6 +151,60 @@ func (a *api) claimTicket(w http.ResponseWriter, r *http.Request) {
 	}
 	ticket, err := a.store.ClaimTicket(r.Context(), userID(r), teamID, ticketID)
 	a.respond(w, r, http.StatusOK, ticket, err)
+}
+
+// updateTicket 修改标题和描述，必须带上打开编辑时看到的版本号。
+func (a *api) updateTicket(w http.ResponseWriter, r *http.Request) {
+	teamID, ok := pathID(w, r, "teamID")
+	if !ok {
+		return
+	}
+	ticketID, ok := pathID(w, r, "ticketID")
+	if !ok {
+		return
+	}
+	var in struct {
+		Title       string `json:"title"`
+		Description string `json:"description"`
+		Version     int    `json:"version"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	in.Title = strings.TrimSpace(in.Title)
+	if !validTicket(w, in.Title, in.Description) {
+		return
+	}
+	// 【语法】没传 version 时，int 的零值是 0，而版本号从 1 开始，所以小于 1 就是没传或传错。
+	if in.Version < 1 {
+		writeError(w, http.StatusBadRequest, "缺少版本号")
+		return
+	}
+	ticket, err := a.store.UpdateTicket(r.Context(), userID(r), teamID, ticketID, in.Title, in.Description, in.Version)
+	a.respond(w, r, http.StatusOK, ticket, err)
+}
+
+// closeTicket 关闭工单。
+func (a *api) closeTicket(w http.ResponseWriter, r *http.Request) {
+	teamID, ok := pathID(w, r, "teamID")
+	if !ok {
+		return
+	}
+	ticketID, ok := pathID(w, r, "ticketID")
+	if !ok {
+		return
+	}
+	ticket, err := a.store.CloseTicket(r.Context(), userID(r), teamID, ticketID)
+	a.respond(w, r, http.StatusOK, ticket, err)
+}
+
+// validTicket 检查标题和描述的长度，新建和修改共用。
+func validTicket(w http.ResponseWriter, title, description string) bool {
+	if !lengthBetween(title, 1, 200) || !lengthBetween(description, 0, 5000) {
+		writeError(w, http.StatusBadRequest, "标题需要 1～200 个字，描述最多 5000 个字")
+		return false
+	}
+	return true
 }
 
 // pathID 从网址里取指定名字的 ID，并检查是不是合法的 UUID。
@@ -186,6 +250,34 @@ func (a *api) respond(w http.ResponseWriter, r *http.Request, status int, data a
 	case errors.Is(err, store.ErrClaimed):
 		// 409 表示请求没问题，但和数据的当前状态冲突
 		writeError(w, http.StatusConflict, "手慢了，工单已被接走或已关闭")
+	case errors.Is(err, store.ErrVersionConflict):
+		writeError(w, http.StatusConflict, "内容已被别人修改，请取消编辑，查看最新内容后再改")
+	case errors.Is(err, store.ErrTicketClosed):
+		writeError(w, http.StatusConflict, "工单已关闭，不能修改")
+	case errors.Is(err, store.ErrForbidden):
+		// 403 表示知道你是谁，但你的角色不能做这件事
+		writeError(w, http.StatusForbidden, "只有管理员能做这个操作")
+	case errors.Is(err, store.ErrUserNotFound):
+		writeError(w, http.StatusNotFound, "没有用这个邮箱注册的用户")
+	case errors.Is(err, store.ErrMemberNotFound):
+		writeError(w, http.StatusNotFound, "这个人不在团队里")
+	case errors.Is(err, store.ErrAlreadyMember):
+		writeError(w, http.StatusConflict, "这个人已经在团队里了")
+	case errors.Is(err, store.ErrLastAdmin):
+		writeError(w, http.StatusConflict, "团队至少要有一个管理员")
+	case errors.Is(err, store.ErrAlreadyContact):
+		writeError(w, http.StatusConflict, "已经添加过这个联系人")
+	case errors.Is(err, store.ErrContactNotFound):
+		writeError(w, http.StatusNotFound, "联系人不存在，可能已被删除")
+	case errors.Is(err, github.ErrNotFound):
+		writeError(w, http.StatusNotFound, "GitHub 上没有这个用户")
+	case errors.Is(err, github.ErrLimited):
+		// 503 表示是我们依赖的服务暂时不可用，不是用户的请求有问题
+		a.logger.WarnContext(r.Context(), "GitHub 限流", "path", r.URL.Path)
+		writeError(w, http.StatusServiceUnavailable, "GitHub 查询太频繁，请过一分钟再试")
+	case errors.Is(err, github.ErrUnavailable):
+		a.logger.WarnContext(r.Context(), "GitHub 不可用", "path", r.URL.Path, "error", err)
+		writeError(w, http.StatusServiceUnavailable, "GitHub 暂时无法访问，请稍后再试")
 	default:
 		// 详细错误只写日志，不返回给调用方
 		a.logger.ErrorContext(r.Context(), "请求失败", "method", r.Method, "path", r.URL.Path, "error", err)

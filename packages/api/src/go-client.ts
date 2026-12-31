@@ -14,18 +14,42 @@ export const ticketSchema = z.object({
 	title: z.string(),
 	description: z.string(),
 	status: z.enum(["open", "in_progress", "closed"]),
+	version: z.number().int(),
 	assigneeId: z.string().nullable(),
 	assigneeName: z.string().nullable(),
 	createdAt: z.string(),
 });
 
+export const memberSchema = z.object({
+	userId: z.string(),
+	name: z.string(),
+	email: z.string(),
+	role: z.enum(["admin", "member"]),
+	joinedAt: z.string(),
+});
+
+const githubUserSchema = z.object({
+	githubId: z.number(),
+	login: z.string(),
+	name: z.string().nullable(),
+	avatarUrl: z.string().nullable(),
+});
+
+export const contactSchema = githubUserSchema.extend({
+	id: z.uuid(),
+	createdAt: z.string(),
+});
+
+const okSchema = z.object({ ok: z.literal(true) });
 const errorSchema = z.object({ message: z.string() });
 
 const errorCodes = {
 	400: "BAD_REQUEST",
+	403: "FORBIDDEN",
 	404: "NOT_FOUND",
 	409: "CONFLICT",
 	429: "TOO_MANY_REQUESTS",
+	503: "SERVICE_UNAVAILABLE",
 } as const;
 
 export type GoConfig = {
@@ -52,7 +76,7 @@ export function createGoClient(config: GoConfig) {
 	async function request<T extends z.ZodType>(
 		userId: string,
 		schema: T,
-		method: "GET" | "POST",
+		method: "GET" | "POST" | "PATCH" | "DELETE",
 		path: string,
 		body?: unknown,
 	): Promise<z.output<T>> {
@@ -96,6 +120,55 @@ export function createGoClient(config: GoConfig) {
 			request(userId, teamSchema, "POST", "/teams", input),
 		getTeam: (userId: string, teamId: string) =>
 			request(userId, teamSchema, "GET", `/teams/${teamId}`),
+		listMembers: (userId: string, teamId: string) =>
+			request(userId, z.array(memberSchema), "GET", `/teams/${teamId}/members`),
+		addMember: (userId: string, teamId: string, email: string) =>
+			request(userId, okSchema, "POST", `/teams/${teamId}/members`, { email }),
+		updateMemberRole: (
+			userId: string,
+			teamId: string,
+			targetId: string,
+			role: "admin" | "member",
+		) =>
+			request(
+				userId,
+				okSchema,
+				"PATCH",
+				`/teams/${teamId}/members/${encodeURIComponent(targetId)}`,
+				{ role },
+			),
+		removeMember: (userId: string, teamId: string, targetId: string) =>
+			request(
+				userId,
+				okSchema,
+				"DELETE",
+				`/teams/${teamId}/members/${encodeURIComponent(targetId)}`,
+			),
+		searchGithubUsers: (userId: string, teamId: string, keyword: string) =>
+			request(
+				userId,
+				z.array(githubUserSchema),
+				"GET",
+				`/teams/${teamId}/github-users?${new URLSearchParams({ q: keyword })}`,
+			),
+		listContacts: (userId: string, teamId: string) =>
+			request(
+				userId,
+				z.array(contactSchema),
+				"GET",
+				`/teams/${teamId}/contacts`,
+			),
+		addContact: (userId: string, teamId: string, login: string) =>
+			request(userId, contactSchema, "POST", `/teams/${teamId}/contacts`, {
+				login,
+			}),
+		removeContact: (userId: string, teamId: string, contactId: string) =>
+			request(
+				userId,
+				okSchema,
+				"DELETE",
+				`/teams/${teamId}/contacts/${contactId}`,
+			),
 		listTickets: (userId: string, teamId: string) =>
 			request(userId, z.array(ticketSchema), "GET", `/teams/${teamId}/tickets`),
 		createTicket: (
@@ -104,6 +177,26 @@ export function createGoClient(config: GoConfig) {
 			input: { title: string; description: string },
 		) =>
 			request(userId, ticketSchema, "POST", `/teams/${teamId}/tickets`, input),
+		updateTicket: (
+			userId: string,
+			teamId: string,
+			ticketId: string,
+			input: { title: string; description: string; version: number },
+		) =>
+			request(
+				userId,
+				ticketSchema,
+				"PATCH",
+				`/teams/${teamId}/tickets/${ticketId}`,
+				input,
+			),
+		closeTicket: (userId: string, teamId: string, ticketId: string) =>
+			request(
+				userId,
+				ticketSchema,
+				"POST",
+				`/teams/${teamId}/tickets/${ticketId}/close`,
+			),
 		claimTicket: (userId: string, teamId: string, ticketId: string) =>
 			request(
 				userId,
