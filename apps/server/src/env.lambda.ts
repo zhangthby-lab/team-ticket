@@ -18,6 +18,7 @@ const parsed = z
     DATABASE_URL: z.string().min(1),
     GO_SERVICE_URL: z.url(),
     INTERNAL_JWT_SECRET: z.string().min(32),
+    ORIGIN_VERIFY_SECRET: z.string().min(32), // 只有 Lambda 用，所以 .env.schema 里没有
   })
   .parse({ ...process.env, ...JSON.parse(SecretString ?? "{}") });
 
