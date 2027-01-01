@@ -51,6 +51,8 @@ func New(s *store.Store, gh *github.Client, c *cache.Cache, jwtSecret []byte, lo
 	private.HandleFunc("PATCH /teams/{teamID}/tickets/{ticketID}", a.updateTicket)
 	private.HandleFunc("POST /teams/{teamID}/tickets/{ticketID}/claim", a.claimTicket)
 	private.HandleFunc("POST /teams/{teamID}/tickets/{ticketID}/close", a.closeTicket)
+	private.HandleFunc("GET /notifications", a.listNotifications)
+	private.HandleFunc("POST /notifications/read", a.readNotifications)
 
 	// /healthz 不需要登录，给负载均衡检查用；其他路径都要先过 requireUser。
 	root := http.NewServeMux()

@@ -1,6 +1,7 @@
 import { protectedProcedure, publicProcedure, router } from "../index";
 import { contactRouter } from "./contact";
 import { memberRouter } from "./member";
+import { notificationRouter } from "./notification";
 import { teamRouter } from "./team";
 import { ticketRouter } from "./ticket";
 
@@ -15,6 +16,7 @@ export const appRouter = router({
 	})),
 	contact: contactRouter,
 	member: memberRouter,
+	notification: notificationRouter,
 	team: teamRouter,
 	ticket: ticketRouter,
 });

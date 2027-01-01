@@ -59,12 +59,17 @@ type Ticket struct {
 	CreatedAt    time.Time `json:"createdAt" db:"created_at"`
 }
 
-// 【语法】Store 只有一个字段 pool（数据库连接池）。小写开头，所以别的包碰不到，类似 private。
-type Store struct{ pool *pgxpool.Pool }
+// Store 负责读写数据库。
+// 【语法】字段小写开头，所以别的包碰不到，类似 private。
+type Store struct {
+	pool *pgxpool.Pool
+	// 有新消息要发送时，往里放一个信号，见 notification.go
+	events chan struct{}
+}
 
 // 【语法】func 函数名(参数名 类型) 返回类型。Go 没有 class 和 constructor，习惯写一个 New 函数来创建对象。
-// &Store{pool: pool} 表示创建一个 Store，并返回它的指针。
-func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+// &Store{...} 表示创建一个 Store，并返回它的指针。make(chan struct{}, 1) 创建能存 1 个信号的通道。
+func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool, events: make(chan struct{}, 1)} }
 
 // CreateTeam 创建团队，并把创建者设为管理员。
 // 两次写入放在同一个事务里：要么都成功，要么都不生效。
@@ -185,23 +190,36 @@ func (s *Store) CreateTicket(ctx context.Context, userID, teamID, title, descrip
 // “检查有没有人接”和“写上自己”是同一条 UPDATE，中间没有空档。
 // 两个人同时抢时，数据库会锁住这一行，后到的人等前一个提交后重新检查条件，
 // 这时 assignee_id 已经不是空的，所以改到 0 行。
+//
+// 抢单和“通知建单人”的消息写在同一个事务里：要么都成功，要么都不生效。
+// 不在这里直接发 SQS，因为数据库和 SQS 不能放进同一个事务，中间崩了就会少发或多发。
 func (s *Store) ClaimTicket(ctx context.Context, userID, teamID, ticketID string) (Ticket, error) {
-	rows, err := s.pool.Query(ctx, `
-		UPDATE ticket
-		SET assignee_id = $1, status = 'in_progress', updated_at = now()
-		WHERE id = $2
-		  AND team_id = $3
-		  AND assignee_id IS NULL
-		  AND status = 'open'
-		  AND EXISTS (SELECT 1 FROM team_member WHERE user_id = $1 AND team_id = $3)
-		RETURNING id, title, description, status, priority, version, assignee_id,
-		          (SELECT name FROM "user" WHERE id = $1) AS assignee_name, created_at`,
-		userID, ticketID, teamID)
-	if err != nil {
-		return Ticket{}, fmt.Errorf("抢单: %w", err)
-	}
-	ticket, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Ticket])
+	var ticket Ticket
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			UPDATE ticket
+			SET assignee_id = $1, status = 'in_progress', updated_at = now()
+			WHERE id = $2
+			  AND team_id = $3
+			  AND assignee_id IS NULL
+			  AND status = 'open'
+			  AND EXISTS (SELECT 1 FROM team_member WHERE user_id = $1 AND team_id = $3)
+			RETURNING id, title, description, status, priority, version, assignee_id,
+			          (SELECT name FROM "user" WHERE id = $1) AS assignee_name, created_at`,
+			userID, ticketID, teamID)
+		if err != nil {
+			return err
+		}
+		// 【语法】这里用 =，给外面的 ticket 赋值；用 := 会新建一个只在回调里有效的变量。
+		ticket, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Ticket])
+		if err != nil {
+			return err
+		}
+		return addEvent(ctx, tx, KindTicketClaimed, ticketID, userID)
+	})
 	if err == nil {
+		// 事务提交以后才发信号，否则发送的那边还查不到这条消息。
+		s.signalEvents()
 		return ticket, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {

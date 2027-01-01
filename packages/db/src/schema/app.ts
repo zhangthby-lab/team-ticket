@@ -4,6 +4,7 @@ import {
 	check,
 	index,
 	integer,
+	jsonb,
 	pgTable,
 	primaryKey,
 	text,
@@ -112,5 +113,47 @@ export const ticket = pgTable(
 			"ticket_priority_check",
 			sql`${table.priority} in ('low', 'normal', 'high')`,
 		),
+	],
+);
+
+// 待发送的消息（Outbox）。和业务数据在同一个事务里写入，所以抢单成功就一定有消息。
+// 发到 SQS 成功后删除，平时这张表是空的
+export const outbox = pgTable(
+	"outbox",
+	{
+		id: uuid("id").defaultRandom().primaryKey(),
+		payload: jsonb("payload").notNull(),
+		createdAt: createdAt(),
+	},
+	(table) => [index("outbox_created_at_idx").on(table.createdAt)],
+);
+
+export const notification = pgTable(
+	"notification",
+	{
+		// 直接用消息的 id 当主键：同一条消息收到两次，第二次写不进去
+		id: uuid("id").primaryKey(),
+		userId: text("user_id")
+			.notNull()
+			.references(() => user.id, { onDelete: "cascade" }),
+		ticketId: uuid("ticket_id")
+			.notNull()
+			.references(() => ticket.id, { onDelete: "cascade" }),
+		// 谁触发的，比如抢单的人
+		actorId: text("actor_id").references(() => user.id, {
+			onDelete: "set null",
+		}),
+		kind: text("kind").notNull(),
+		// 空的表示未读
+		readAt: timestamp("read_at", { withTimezone: true }),
+		createdAt: createdAt(),
+	},
+	(table) => [
+		index("notification_user_created_idx").on(
+			table.userId,
+			table.createdAt.desc(),
+		),
+		// 外键不会自动建索引，没有它，删除工单时要扫整张表
+		index("notification_ticket_id_idx").on(table.ticketId),
 	],
 );
