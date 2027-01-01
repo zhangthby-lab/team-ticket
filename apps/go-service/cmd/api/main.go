@@ -56,7 +56,13 @@ func run(logger *slog.Logger) error {
 	// 【语法】defer 表示“等当前函数结束时再执行”，类似 finally，常用来收尾和关闭资源。
 	defer stop()
 
-	pool, err := pgxpool.New(ctx, databaseURL)
+	poolConfig, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		return fmt.Errorf("读取数据库地址: %w", err)
+	}
+	// 只要还有连接开着，就算没人用，Aurora 也不会自动暂停。默认空闲 30 分钟才关，这里改成 1 分钟。
+	poolConfig.MaxConnIdleTime = time.Minute
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		return fmt.Errorf("创建数据库连接池: %w", err)
 	}
