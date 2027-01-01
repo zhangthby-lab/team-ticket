@@ -62,6 +62,9 @@ jobs:
         image: redis:8-alpine
         ports: ["6379:6379"]
         options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 5s --health-retries 20
+      sqs: # 模拟 SQS，测试会自己创建队列
+        image: softwaremill/elasticmq-native:1.7.1
+        ports: ["9324:9324"]
     defaults:
       run:
         working-directory: apps/go-service

@@ -49,6 +49,23 @@ export const contactSchema = githubUserSchema.extend({
 	createdAt: z.string(),
 });
 
+const notificationsSchema = z.object({
+	items: z.array(
+		z.object({
+			id: z.uuid(),
+			// 以后会有新的类型，不写死，旧页面遇到不认识的也不会报错
+			kind: z.string(),
+			teamId: z.uuid(),
+			ticketId: z.uuid(),
+			ticketTitle: z.string(),
+			actorName: z.string().nullable(),
+			readAt: z.string().nullable(),
+			createdAt: z.string(),
+		}),
+	),
+	unread: z.number().int(),
+});
+
 const okSchema = z.object({ ok: z.literal(true) });
 const errorSchema = z.object({ message: z.string() });
 
@@ -209,5 +226,9 @@ export function createGoClient(config: GoConfig) {
 				"POST",
 				`/teams/${teamId}/tickets/${ticketId}/claim`,
 			),
+		listNotifications: (userId: string) =>
+			request(userId, notificationsSchema, "GET", "/notifications"),
+		readNotifications: (userId: string, before: string) =>
+			request(userId, okSchema, "POST", "/notifications/read", { before }),
 	};
 }

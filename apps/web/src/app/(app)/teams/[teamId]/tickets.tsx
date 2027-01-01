@@ -5,7 +5,8 @@ import { Button } from "@team-ticket/ui/components/button";
 import { Dialog, DialogContent } from "@team-ticket/ui/components/dialog";
 import { cn } from "@team-ticket/ui/lib/utils";
 import Link from "next/link";
-import { useState } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
+import { useEffect, useState } from "react";
 
 import {
 	EmptyState,
@@ -38,6 +39,15 @@ export default function Tickets({ teamId }: { teamId: string }) {
 	// 关闭时不清空 selectedId，否则抽屉滑出的过程中内容会先消失
 	const [selectedId, setSelectedId] = useState<string>();
 	const [detailOpen, setDetailOpen] = useState(false);
+	// 从通知点进来时，网址带 ?ticket=…。打开详情后就去掉它，再点同一条通知还能打开
+	const pathname = usePathname();
+	const linkedId = useSearchParams().get("ticket");
+	useEffect(() => {
+		if (!linkedId) return;
+		setSelectedId(linkedId);
+		setDetailOpen(true);
+		window.history.replaceState(null, "", pathname);
+	}, [linkedId, pathname]);
 	const team = useQuery(trpc.team.get.queryOptions({ teamId }));
 	const tickets = useQuery(trpc.ticket.list.queryOptions({ teamId }));
 

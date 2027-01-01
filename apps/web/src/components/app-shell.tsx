@@ -26,6 +26,7 @@ import { type ReactNode, useState } from "react";
 import { useTRPC } from "@/utils/trpc";
 
 import Brand from "./brand";
+import NotificationMenu from "./notification-menu";
 import UserMenu from "./user-menu";
 
 export default function AppShell({ children }: { children: ReactNode }) {
@@ -54,6 +55,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
 					</DialogContent>
 				</Dialog>
 				<Brand className="text-sm" />
+				<NotificationMenu className="ml-auto" />
 			</header>
 
 			<div className="min-w-0 md:overflow-y-auto">{children}</div>
@@ -68,9 +70,13 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
 
 	return (
 		<div className="flex h-full flex-col">
-			<Link className="px-4 pt-4 pb-5" href="/dashboard" onClick={onNavigate}>
-				<Brand className="text-sm" />
-			</Link>
+			<div className="flex items-center justify-between px-2 pt-3 pb-4">
+				<Link className="px-2 py-1" href="/dashboard" onClick={onNavigate}>
+					<Brand className="text-sm" />
+				</Link>
+				{/* 手机上铃铛在顶栏，菜单里不再重复 */}
+				<NotificationMenu className="hidden md:inline-flex" />
+			</div>
 			<nav
 				aria-label="主导航"
 				className="min-h-0 flex-1 space-y-5 overflow-y-auto px-2 pb-4"
