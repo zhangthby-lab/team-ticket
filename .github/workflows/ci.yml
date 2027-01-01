@@ -1,6 +1,7 @@
 name: CI
 
-# PR：只检查，不发布。合并到 main：检查通过后发布前端
+# PR：只检查，不发布
+# 合并到 main：检查 → 数据库迁移 → Go → Node → 前端，前一步失败，后面的都不运行
 on:
   pull_request:
   push:
@@ -9,6 +10,18 @@ on:
 # 默认只给读代码的权限
 permissions:
   contents: read
+
+# main 上一次只跑一个，避免两次发布互相覆盖。PR 有新提交时，取消旧的检查
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  AWS_REGION: ap-southeast-2
+  CLUSTER: team-ticket-staging
+  GO_SERVICE: team-ticket-staging-go
+  MIGRATE_FAMILY: team-ticket-staging-migrate
+  NODE_FUNCTION: team-ticket-staging-node
 
 jobs:
   node:
@@ -60,10 +73,91 @@ jobs:
       # race：检查多个 goroutine 有没有同时改同一份数据
       - run: go test -race ./...
 
+  migrate:
+    name: 迁移数据库
+    needs: [node, go]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm # 线上的容器是 ARM，用同样的机器打包更快
+    timeout-minutes: 20
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write # 允许向 GitHub 要身份令牌，用它换 AWS 的临时凭证
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+      - run: |
+          image=$(.github/scripts/push-image.sh team-ticket-migrate -f packages/db/Dockerfile .)
+          .github/scripts/migrate.sh "$image"
+
+  deploy-go:
+    name: 发布 Go 到 ECS
+    needs: [migrate]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write # 允许向 GitHub 要身份令牌，用它换 AWS 的临时凭证
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+      - run: |
+          image=$(.github/scripts/push-image.sh team-ticket-go apps/go-service)
+          .github/scripts/deploy-go.sh "$image"
+
+  deploy-node:
+    name: 发布 Node 到 Lambda
+    needs: [deploy-go]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write # 允许向 GitHub 要身份令牌，用它换 AWS 的临时凭证
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter server package:lambda
+      # 打包完才换 AWS 凭证，安装依赖时拿不到
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+      - run: |
+          aws lambda update-function-code --function-name "$NODE_FUNCTION" --zip-file fileb://apps/server/lambda.zip --query LastUpdateStatus --output text
+          aws lambda wait function-updated --function-name "$NODE_FUNCTION"
+      # 从用户的入口访问一次，确认新代码能启动
+      - run: curl -fsS --retry 5 --retry-all-errors --retry-delay 3 -m 30 -o /dev/null "$WEB_URL/api/auth/get-session"
+        env:
+          WEB_URL: ${{ vars.WEB_URL }}
+
   deploy-web:
     name: 发布前端到 Cloudflare
-    # 上面两项都通过，并且是 main 分支，才会发布
-    needs: [node, go]
+    # 前端会调用 Node，所以最后发布
+    needs: [deploy-node]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -72,10 +166,6 @@ jobs:
     environment:
       name: staging
       url: ${{ vars.WEB_URL }}
-    # 同一时间只发布一次，正在发布的不会被中断
-    concurrency:
-      group: deploy-web-staging
-      cancel-in-progress: false
     defaults:
       run:
         working-directory: apps/web
