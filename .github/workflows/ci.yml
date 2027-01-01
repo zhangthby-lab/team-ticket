@@ -33,11 +33,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2 # 多取一个 commit，用来和合并前的 main 对比
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
+      # 先测检查脚本自己，再检查这次新加的数据库迁移
+      - run: node --test .github/scripts/check-migrations.test.mjs
+      - run: node .github/scripts/check-migrations.mjs
       # frozen-lockfile：版本必须和 pnpm-lock.yaml 完全一致
       - run: pnpm install --frozen-lockfile
       - run: pnpm turbo run check-types --filter='!go-service'

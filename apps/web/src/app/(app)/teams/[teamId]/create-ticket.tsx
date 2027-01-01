@@ -18,18 +18,23 @@ import { toast } from "sonner";
 
 import { useTRPC } from "@/utils/trpc";
 
+import { PriorityField } from "./ticket-priority";
+import type { Ticket } from "./ticket-status";
+
 export default function CreateTicket({ teamId }: { teamId: string }) {
 	const trpc = useTRPC();
 	const queryClient = useQueryClient();
 	const [open, setOpen] = useState(false);
 	const [title, setTitle] = useState("");
 	const [description, setDescription] = useState("");
+	const [priority, setPriority] = useState<Ticket["priority"]>("normal");
 	const createTicket = useMutation(
 		trpc.ticket.create.mutationOptions({
 			onSuccess: async () => {
 				setOpen(false);
 				setTitle("");
 				setDescription("");
+				setPriority("normal");
 				toast.success("工单已创建");
 				await queryClient.invalidateQueries(
 					trpc.ticket.list.queryFilter({ teamId }),
@@ -51,7 +56,7 @@ export default function CreateTicket({ teamId }: { teamId: string }) {
 					className="space-y-5 p-5"
 					onSubmit={(event) => {
 						event.preventDefault();
-						createTicket.mutate({ teamId, title, description });
+						createTicket.mutate({ teamId, title, description, priority });
 					}}
 				>
 					<DialogTitle>新建工单</DialogTitle>
@@ -76,6 +81,7 @@ export default function CreateTicket({ teamId }: { teamId: string }) {
 							value={description}
 						/>
 					</div>
+					<PriorityField onValueChange={setPriority} value={priority} />
 					<div className="flex justify-end gap-2">
 						<DialogClose render={<Button type="button" variant="outline" />}>
 							取消

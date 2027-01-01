@@ -82,6 +82,8 @@ export const ticket = pgTable(
 		title: text("title").notNull(),
 		description: text("description").default("").notNull(),
 		status: text("status").default("open").notNull(),
+		// 有默认值：旧工单自动变成 normal，还没更新的旧代码不填也能新建
+		priority: text("priority").default("normal").notNull(),
 		// 乐观锁：标题或描述每改一次就加 1，保存时用它判断内容有没有被别人改过
 		version: integer("version").default(1).notNull(),
 		// 人离开后工单要保留，所以是 set null，不是 cascade
@@ -105,6 +107,10 @@ export const ticket = pgTable(
 		check(
 			"ticket_status_check",
 			sql`${table.status} in ('open', 'in_progress', 'closed')`,
+		),
+		check(
+			"ticket_priority_check",
+			sql`${table.priority} in ('low', 'normal', 'high')`,
 		),
 	],
 );

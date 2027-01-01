@@ -17,6 +17,7 @@ import { formatDateTime } from "@/utils/format";
 import { useTRPC } from "@/utils/trpc";
 
 import ClaimButton from "./claim-button";
+import { PriorityField, priorityLabel } from "./ticket-priority";
 import { type Ticket, TicketStatus } from "./ticket-status";
 
 export default function TicketDetail({
@@ -33,7 +34,7 @@ export default function TicketDetail({
 	// 编辑期间列表可能自动刷新，不能改用新的版本号，否则会覆盖别人的修改。
 	const [draft, setDraft] = useState<Pick<
 		Ticket,
-		"title" | "description" | "version"
+		"title" | "description" | "priority" | "version"
 	> | null>(null);
 
 	// 成功或失败都刷新列表，出现冲突时也能看到最新内容
@@ -90,6 +91,10 @@ export default function TicketDetail({
 						value={draft.description}
 					/>
 				</div>
+				<PriorityField
+					onValueChange={(priority) => setDraft({ ...draft, priority })}
+					value={draft.priority}
+				/>
 				<div className="flex gap-2">
 					<Button
 						disabled={update.isPending || !draft.title.trim()}
@@ -118,6 +123,8 @@ export default function TicketDetail({
 					{ticket.title}
 				</DialogTitle>
 				<dl className="mt-5 grid grid-cols-[auto_1fr] gap-x-6 gap-y-2.5 border-y py-4 text-sm">
+					<dt className="text-muted-foreground">优先级</dt>
+					<dd>{priorityLabel(ticket.priority)}</dd>
 					<dt className="text-muted-foreground">负责人</dt>
 					<dd>{ticket.assigneeName ?? "还没有人接"}</dd>
 					<dt className="text-muted-foreground">创建时间</dt>
@@ -135,6 +142,7 @@ export default function TicketDetail({
 							setDraft({
 								title: ticket.title,
 								description: ticket.description,
+								priority: ticket.priority,
 								version: ticket.version,
 							})
 						}

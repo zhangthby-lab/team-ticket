@@ -21,6 +21,7 @@ import { useTRPC } from "@/utils/trpc";
 import ClaimButton from "./claim-button";
 import CreateTicket from "./create-ticket";
 import TicketDetail from "./ticket-detail";
+import { PriorityBadge } from "./ticket-priority";
 import { statuses, type Ticket, TicketStatus } from "./ticket-status";
 
 const filters = [
@@ -160,21 +161,29 @@ function TicketRow({
 	const closed = ticket.status === "closed";
 	return (
 		<li className="relative grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2 px-4 py-3 hover:bg-muted/60 md:grid-cols-[5rem_1fr_8rem_5.5rem]">
-			<div className="order-1 flex md:order-none">
+			<div className="order-1 flex gap-3 md:order-none">
 				<TicketStatus status={ticket.status} />
+				<span className="flex md:hidden">
+					<PriorityBadge priority={ticket.priority} />
+				</span>
 			</div>
 			<div className="order-3 col-span-2 min-w-0 md:order-none md:col-span-1">
 				{/* after 铺满整行，点哪里都能打开详情 */}
-				<button
-					className={cn(
-						"block w-full text-left font-medium outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring/60 focus-visible:after:ring-inset md:truncate",
-						closed && "font-normal text-muted-foreground",
-					)}
-					onClick={onOpen}
-					type="button"
-				>
-					{ticket.title}
-				</button>
+				<div className="flex items-center gap-2">
+					<button
+						className={cn(
+							"min-w-0 text-left font-medium outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring/60 focus-visible:after:ring-inset md:truncate",
+							closed && "font-normal text-muted-foreground",
+						)}
+						onClick={onOpen}
+						type="button"
+					>
+						{ticket.title}
+					</button>
+					<span className="hidden md:flex">
+						<PriorityBadge priority={ticket.priority} />
+					</span>
+				</div>
 				{ticket.description && (
 					<p className="mt-0.5 truncate text-muted-foreground text-sm">
 						{ticket.description}

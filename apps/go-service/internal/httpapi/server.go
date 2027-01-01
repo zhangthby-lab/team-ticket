@@ -126,15 +126,20 @@ func (a *api) createTicket(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Title       string `json:"title"`
 		Description string `json:"description"`
+		Priority    string `json:"priority"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
 	in.Title = strings.TrimSpace(in.Title)
-	if !validTicket(w, in.Title, in.Description) {
+	if !validTicket(w, in.Title, in.Description, in.Priority) {
 		return
 	}
-	ticket, err := a.store.CreateTicket(r.Context(), userID(r), teamID, in.Title, in.Description)
+	// 发布期间，还没更新的 Node 和旧页面不会传优先级，当作普通。
+	if in.Priority == "" {
+		in.Priority = "normal"
+	}
+	ticket, err := a.store.CreateTicket(r.Context(), userID(r), teamID, in.Title, in.Description, in.Priority)
 	a.respond(w, r, http.StatusCreated, ticket, err)
 }
 
@@ -153,7 +158,7 @@ func (a *api) claimTicket(w http.ResponseWriter, r *http.Request) {
 	a.respond(w, r, http.StatusOK, ticket, err)
 }
 
-// updateTicket 修改标题和描述，必须带上打开编辑时看到的版本号。
+// updateTicket 修改标题、描述和优先级，必须带上打开编辑时看到的版本号。没传优先级就保持原来的。
 func (a *api) updateTicket(w http.ResponseWriter, r *http.Request) {
 	teamID, ok := pathID(w, r, "teamID")
 	if !ok {
@@ -166,13 +171,14 @@ func (a *api) updateTicket(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Title       string `json:"title"`
 		Description string `json:"description"`
+		Priority    string `json:"priority"`
 		Version     int    `json:"version"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
 	in.Title = strings.TrimSpace(in.Title)
-	if !validTicket(w, in.Title, in.Description) {
+	if !validTicket(w, in.Title, in.Description, in.Priority) {
 		return
 	}
 	// 【语法】没传 version 时，int 的零值是 0，而版本号从 1 开始，所以小于 1 就是没传或传错。
@@ -180,7 +186,7 @@ func (a *api) updateTicket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "缺少版本号")
 		return
 	}
-	ticket, err := a.store.UpdateTicket(r.Context(), userID(r), teamID, ticketID, in.Title, in.Description, in.Version)
+	ticket, err := a.store.UpdateTicket(r.Context(), userID(r), teamID, ticketID, in.Title, in.Description, in.Priority, in.Version)
 	a.respond(w, r, http.StatusOK, ticket, err)
 }
 
@@ -198,13 +204,19 @@ func (a *api) closeTicket(w http.ResponseWriter, r *http.Request) {
 	a.respond(w, r, http.StatusOK, ticket, err)
 }
 
-// validTicket 检查标题和描述的长度，新建和修改共用。
-func validTicket(w http.ResponseWriter, title, description string) bool {
+// validTicket 检查标题、描述的长度和优先级，新建和修改共用。
+func validTicket(w http.ResponseWriter, title, description, priority string) bool {
 	if !lengthBetween(title, 1, 200) || !lengthBetween(description, 0, 5000) {
 		writeError(w, http.StatusBadRequest, "标题需要 1～200 个字，描述最多 5000 个字")
 		return false
 	}
-	return true
+	// 【语法】一个 case 可以写多个值，用逗号隔开，匹配任意一个就算。"" 表示没传。
+	switch priority {
+	case "", "low", "normal", "high":
+		return true
+	}
+	writeError(w, http.StatusBadRequest, "优先级只能是 low、normal 或 high")
+	return false
 }
 
 // pathID 从网址里取指定名字的 ID，并检查是不是合法的 UUID。
