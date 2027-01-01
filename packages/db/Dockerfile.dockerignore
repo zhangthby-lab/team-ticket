@@ -1,0 +1,11 @@
+# 默认都不放进镜像，只放迁移用得到的
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!packages/config
+!packages/db
+!apps/server/.env.schema
+**/node_modules
+**/.env
+**/.env.local
