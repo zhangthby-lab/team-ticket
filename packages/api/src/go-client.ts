@@ -9,16 +9,25 @@ export const teamSchema = z.object({
 	createdAt: z.string(),
 });
 
+export const prioritySchema = z.enum(["low", "normal", "high"]);
+
 export const ticketSchema = z.object({
 	id: z.uuid(),
 	title: z.string(),
 	description: z.string(),
 	status: z.enum(["open", "in_progress", "closed"]),
+	priority: prioritySchema,
 	version: z.number().int(),
 	assigneeId: z.string().nullable(),
 	assigneeName: z.string().nullable(),
 	createdAt: z.string(),
 });
+
+type TicketInput = {
+	title: string;
+	description: string;
+	priority?: z.infer<typeof prioritySchema>;
+};
 
 export const memberSchema = z.object({
 	userId: z.string(),
@@ -171,17 +180,13 @@ export function createGoClient(config: GoConfig) {
 			),
 		listTickets: (userId: string, teamId: string) =>
 			request(userId, z.array(ticketSchema), "GET", `/teams/${teamId}/tickets`),
-		createTicket: (
-			userId: string,
-			teamId: string,
-			input: { title: string; description: string },
-		) =>
+		createTicket: (userId: string, teamId: string, input: TicketInput) =>
 			request(userId, ticketSchema, "POST", `/teams/${teamId}/tickets`, input),
 		updateTicket: (
 			userId: string,
 			teamId: string,
 			ticketId: string,
-			input: { title: string; description: string; version: number },
+			input: TicketInput & { version: number },
 		) =>
 			request(
 				userId,

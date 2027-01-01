@@ -51,6 +51,7 @@ type Ticket struct {
 	Title       string `json:"title" db:"title"`
 	Description string `json:"description" db:"description"`
 	Status      string `json:"status" db:"status"`
+	Priority    string `json:"priority" db:"priority"`
 	Version     int    `json:"version" db:"version"`
 	// 【语法】*string 是字符串指针，可以是 nil，类似 string | null。普通 string 不能为空值，默认是 ""。
 	AssigneeID   *string   `json:"assigneeId" db:"assignee_id"`
@@ -146,7 +147,7 @@ func (s *Store) ListTickets(ctx context.Context, userID, teamID string) ([]Ticke
 		return nil, err
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT k.id, k.title, k.description, k.status, k.version, k.assignee_id,
+		SELECT k.id, k.title, k.description, k.status, k.priority, k.version, k.assignee_id,
 		       u.name AS assignee_name, k.created_at
 		FROM ticket k
 		LEFT JOIN "user" u ON u.id = k.assignee_id
@@ -160,15 +161,15 @@ func (s *Store) ListTickets(ctx context.Context, userID, teamID string) ([]Ticke
 }
 
 // CreateTicket 把权限检查写进同一条 SQL：不是团队成员时查不到行，也就插不进去。
-func (s *Store) CreateTicket(ctx context.Context, userID, teamID, title, description string) (Ticket, error) {
-	ticket := Ticket{Title: title, Description: description}
+func (s *Store) CreateTicket(ctx context.Context, userID, teamID, title, description, priority string) (Ticket, error) {
+	ticket := Ticket{Title: title, Description: description, Priority: priority}
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO ticket (team_id, title, description, created_by)
-		SELECT m.team_id, $3, $4, m.user_id
+		INSERT INTO ticket (team_id, title, description, priority, created_by)
+		SELECT m.team_id, $3, $4, $5, m.user_id
 		FROM team_member m
 		WHERE m.user_id = $1 AND m.team_id = $2
 		RETURNING id, status, version, created_at`,
-		userID, teamID, title, description,
+		userID, teamID, title, description, priority,
 	).Scan(&ticket.ID, &ticket.Status, &ticket.Version, &ticket.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Ticket{}, ErrNotFound
@@ -193,7 +194,7 @@ func (s *Store) ClaimTicket(ctx context.Context, userID, teamID, ticketID string
 		  AND assignee_id IS NULL
 		  AND status = 'open'
 		  AND EXISTS (SELECT 1 FROM team_member WHERE user_id = $1 AND team_id = $3)
-		RETURNING id, title, description, status, version, assignee_id,
+		RETURNING id, title, description, status, priority, version, assignee_id,
 		          (SELECT name FROM "user" WHERE id = $1) AS assignee_name, created_at`,
 		userID, ticketID, teamID)
 	if err != nil {
@@ -221,22 +222,23 @@ func (s *Store) ClaimTicket(ctx context.Context, userID, teamID, ticketID string
 	return Ticket{}, ErrClaimed
 }
 
-// UpdateTicket 修改标题和描述。version 是用户打开编辑时看到的版本号（乐观锁）。
+// UpdateTicket 修改标题、描述和优先级。priority 是空字符串时保持原来的值。version 是用户打开编辑时看到的版本号（乐观锁）。
 //
 // 只有版本没变时才能保存，并且把版本加 1。如果别人先保存过，版本已经变了，
 // 就改到 0 行，这样不会悄悄覆盖别人的修改。
-func (s *Store) UpdateTicket(ctx context.Context, userID, teamID, ticketID, title, description string, version int) (Ticket, error) {
+func (s *Store) UpdateTicket(ctx context.Context, userID, teamID, ticketID, title, description, priority string, version int) (Ticket, error) {
 	rows, err := s.pool.Query(ctx, `
 		UPDATE ticket
-		SET title = $4, description = $5, version = version + 1, updated_at = now()
+		SET title = $4, description = $5, priority = COALESCE(NULLIF($7, ''), priority),
+		    version = version + 1, updated_at = now()
 		WHERE id = $2
 		  AND team_id = $3
 		  AND version = $6
 		  AND status <> 'closed'
 		  AND EXISTS (SELECT 1 FROM team_member WHERE user_id = $1 AND team_id = $3)
-		RETURNING id, title, description, status, version, assignee_id,
+		RETURNING id, title, description, status, priority, version, assignee_id,
 		          (SELECT name FROM "user" WHERE id = ticket.assignee_id) AS assignee_name, created_at`,
-		userID, ticketID, teamID, title, description, version)
+		userID, ticketID, teamID, title, description, version, priority)
 	if err != nil {
 		return Ticket{}, fmt.Errorf("修改工单: %w", err)
 	}
@@ -279,7 +281,7 @@ func (s *Store) CloseTicket(ctx context.Context, userID, teamID, ticketID string
 // getTicket 返回一张工单；工单不存在或用户不是团队成员时返回 ErrNotFound。
 func (s *Store) getTicket(ctx context.Context, userID, teamID, ticketID string) (Ticket, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT k.id, k.title, k.description, k.status, k.version, k.assignee_id,
+		SELECT k.id, k.title, k.description, k.status, k.priority, k.version, k.assignee_id,
 		       u.name AS assignee_name, k.created_at
 		FROM ticket k
 		JOIN team_member m ON m.team_id = k.team_id AND m.user_id = $1

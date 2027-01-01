@@ -1,0 +1,2 @@
+ALTER TABLE "ticket" ADD COLUMN "priority" text DEFAULT 'normal' NOT NULL;--> statement-breakpoint
+ALTER TABLE "ticket" ADD CONSTRAINT "ticket_priority_check" CHECK ("priority" in ('low', 'normal', 'high'));

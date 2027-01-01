@@ -324,6 +324,51 @@ func TestUpdateTicket(t *testing.T) {
 	}
 }
 
+// TestTicketPriority 检查优先级，以及没传优先级的旧版本页面和 Node 还能正常使用。
+func TestTicketPriority(t *testing.T) {
+	h, pool := newTestServer(t)
+	wang := token(t, "wang", time.Now().Add(time.Minute), testSecret)
+	var team store.Team
+	if err := json.Unmarshal(call(h, wang, "POST", "/teams", `{"name":"A 团队"}`).Body.Bytes(), &team); err != nil {
+		t.Fatal(err)
+	}
+	list := "/teams/" + team.ID + "/tickets"
+	var ticket store.Ticket
+	if err := json.Unmarshal(call(h, wang, "POST", list, `{"title":"网站打不开","description":"","priority":"high"}`).Body.Bytes(), &ticket); err != nil {
+		t.Fatal(err)
+	}
+	path := list + "/" + ticket.ID
+
+	steps := []struct {
+		name, method, path, body string
+		want                     int
+		contains                 string
+	}{
+		{"新建时保存优先级", "GET", list, "", 200, `"priority":"high"`},
+		{"旧版本新建，当作普通", "POST", list, `{"title":"x","description":""}`, 201, `"priority":"normal"`},
+		{"新建时优先级不对", "POST", list, `{"title":"x","description":"","priority":"urgent"}`, 400, "优先级"},
+		{"旧版本编辑，保持原来的", "PATCH", path, `{"title":"y","description":"","version":1}`, 200, `"priority":"high"`},
+		{"修改优先级", "PATCH", path, `{"title":"y","description":"","priority":"low","version":2}`, 200, `"priority":"low"`},
+		{"修改时优先级不对", "PATCH", path, `{"title":"y","description":"","priority":"urgent","version":3}`, 400, "优先级"},
+		{"抢单后还在", "POST", path + "/claim", "", 200, `"priority":"low"`},
+		{"关闭后还在", "POST", path + "/close", "", 200, `"priority":"low"`},
+	}
+	for _, s := range steps {
+		w := call(h, wang, s.method, s.path, s.body)
+		if w.Code != s.want || !strings.Contains(w.Body.String(), s.contains) {
+			t.Fatalf("%s：得到 %d %s，期望 %d 且包含 %q", s.name, w.Code, w.Body, s.want, s.contains)
+		}
+	}
+
+	// 迁移完、Go 还没更新时，线上还在运行的旧 SQL 不写 priority，也要能成功。
+	var priority string
+	err := pool.QueryRow(context.Background(),
+		`INSERT INTO ticket (team_id, title, created_by) VALUES ($1, '旧代码', 'wang') RETURNING priority`, team.ID).Scan(&priority)
+	if err != nil || priority != "normal" {
+		t.Fatalf("旧 SQL 新建得到 %q %v，期望 normal", priority, err)
+	}
+}
+
 // TestInternalToken 检查没有令牌、令牌过期、密钥不对时都返回 401。
 func TestInternalToken(t *testing.T) {
 	h := New(nil, nil, nil, testSecret, slog.New(slog.NewTextHandler(io.Discard, nil)))

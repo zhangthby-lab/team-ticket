@@ -1,0 +1,76 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "27db4fa1-1e55-4a86-bd89-4302a07124a4",
+  "prevIds": [
+    "542ce571-5f75-4595-8ef1-2dc22c4ddd54"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ticket",
+        "priority"
+      ],
+      "writes": [
+        "s|col|public.ticket.priority",
+        "n|col|public.ticket.priority",
+        "e|col|public.ticket.priority"
+      ],
+      "reads": [
+        "n|tbl|public.ticket",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "ticket"
+      ],
+      "writes": [
+        "s|ck|public.ticket.ticket_priority_check",
+        "n|ck|public.ticket.ticket_priority_check",
+        "e|ck|public.ticket.ticket_priority_check",
+        "n|con|public.ticket.ticket_priority_check"
+      ],
+      "reads": [
+        "n|tbl|public.ticket",
+        "n|sch|public",
+        "n|col|public.ticket.priority"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ticket",
+        "name": "priority",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'normal'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ticket",
+        "name": "ticket_priority_check",
+        "value": "\"priority\" in ('low', 'normal', 'high')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}
