@@ -99,6 +99,8 @@ jobs:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           mask-aws-account-id: true
+      # 权限不够就在这里停下，这时线上还什么都没改
+      - run: .github/scripts/check-permissions.sh
       - run: |
           image=$(.github/scripts/push-image.sh team-ticket-migrate -f packages/db/Dockerfile .)
           .github/scripts/migrate.sh "$image"
