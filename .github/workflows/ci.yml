@@ -108,7 +108,7 @@ jobs:
     needs: [migrate]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
+    timeout-minutes: 45 # 灰度要等观察时间
     environment: staging
     permissions:
       contents: read
