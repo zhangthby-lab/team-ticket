@@ -1,0 +1,24 @@
+{
+  "name": "@team-ticket/infra",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check-types": "tsc --noEmit",
+    "test": "node --test src/*.test.ts",
+    "cdk": "cdk --profile admin-project"
+  },
+  "dependencies": {
+    "@aws-sdk/client-secrets-manager": "^3.1200.0",
+    "aws-cdk-lib": "^2.280.1",
+    "constructs": "^10.8.1",
+    "drizzle-orm": "catalog:",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@team-ticket/config": "workspace:*",
+    "@types/node": "catalog:",
+    "@types/pg": "^8.23.1",
+    "aws-cdk": "^2.1153.0",
+    "typescript": "^6.0.3"
+  }
+}

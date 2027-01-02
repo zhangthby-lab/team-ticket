@@ -34,6 +34,7 @@
     "@biomejs/biome": "^2.6.12",
     "@team-ticket/config": "workspace:*",
     "@types/node": "catalog:",
+    "esbuild": "^0.28.2",
     "turbo": "^2.11.17",
     "typescript": "^6.0.3",
     "varlock": "catalog:"
