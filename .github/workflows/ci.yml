@@ -6,6 +6,8 @@ on:
   pull_request:
   push:
     branches: [main]
+    # 只改了这些时不发布。同时还改了别的文件，照常全部发布
+    paths-ignore: ["packages/infra/**", "**/*.md"]
 
 # 默认只给读代码的权限
 permissions:
