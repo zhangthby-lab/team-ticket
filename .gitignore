@@ -7,6 +7,9 @@ node_modules
 dist
 dist-lambda
 lambda.zip
+cdk.out
+cdk.context.json
+wrangler.preview.jsonc
 build
 *.tsbuildinfo
 
